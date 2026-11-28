@@ -385,7 +385,7 @@ export default function AdminHelpPageEnhanced() {
                       { q: "What are the clinic operating hours?", a: "Monday-Saturday: 9:00 AM - 6:00 PM. Lunch break: 1:00 PM - 2:00 PM. Closed on Sundays except emergencies." },
                       { q: "How do I export patient data?", a: "Go to Import/Export page. Click 'Export' and select data type (Patients/Appointments/Prescriptions). Download as CSV or PDF." },
                       { q: "Can I access the dashboard on mobile?", a: "Yes! The dashboard is fully responsive. For best experience, install it as a PWA (click the install button when prompted)." },
-                      { q: "How do I backup my data?", a: "Data is automatically synced to Supabase cloud. For manual backup, go to Import/Export → Export All Data. Store the CSV files safely." },
+                      { q: "How do I backup my data?", a: "Data is automatically synced to Firebase Firestore cloud. For manual backup, go to Import/Export → Export All Data. Store the CSV files safely." },
                       { q: "What payment methods can I track?", a: "Cash, JazzCash, and Easypaisa. You can add notes for other methods like bank transfers." },
                       { q: "Can multiple staff use the system?", a: "Yes, create staff accounts in Staff Access. Assign appropriate roles and permissions." },
                     ].map((item, i) => (

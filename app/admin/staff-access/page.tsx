@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { type StaffAccount } from "@/lib/data-service"
+import { auth } from "@/lib/firebase"
 import { useToast } from "@/hooks/use-toast"
 import { 
   UserPlus, 
@@ -112,6 +113,15 @@ export default function StaffAccessPage() {
     setForm({ username: "", display_name: "", email: "", phone: "", role: "staff", password: "" })
   }
 
+  const getAuthHeaders = async (includeJson = true): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = includeJson ? { 'Content-Type': 'application/json' } : {}
+    try {
+      const token = await auth?.currentUser?.getIdToken()
+      if (token) headers.Authorization = `Bearer ${token}`
+    } catch {}
+    return headers
+  }
+
   const onCreate = async () => {
     if (!form.username || !form.password) {
       toast({ title: 'Validation Error', description: 'Username and password are required', variant: 'destructive' })
@@ -121,7 +131,7 @@ export default function StaffAccessPage() {
     try {
       const response = await fetch('/api/staff', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(true),
         body: JSON.stringify({
           username: form.username.trim(),
           display_name: form.display_name.trim(),
@@ -155,7 +165,7 @@ export default function StaffAccessPage() {
     try {
       const response = await fetch('/api/staff', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(true),
         body: JSON.stringify({
           id: editing.id,
           username: form.username.trim(),
@@ -189,6 +199,7 @@ export default function StaffAccessPage() {
     try {
       const response = await fetch(`/api/staff?id=${acc.id}`, {
         method: 'DELETE',
+        headers: await getAuthHeaders(false),
       })
       const result = await response.json()
       if (!response.ok) {
@@ -205,7 +216,7 @@ export default function StaffAccessPage() {
     try {
       const response = await fetch('/api/staff', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await getAuthHeaders(true),
         body: JSON.stringify({ id: acc.id, active: !acc.active }),
       })
       const result = await response.json()
@@ -224,7 +235,7 @@ export default function StaffAccessPage() {
 
   const openEdit = (acc: StaffAccount) => {
     setEditing(acc)
-    setForm({ username: acc.username, display_name: acc.display_name || '', email: acc.email || '', phone: acc.phone || '', role: acc.role || 'staff', password: acc.password || '' })
+    setForm({ username: acc.username, display_name: acc.display_name || '', email: acc.email || '', phone: acc.phone || '', role: acc.role || 'staff', password: '' })
     setOpenDialog(true)
   }
 

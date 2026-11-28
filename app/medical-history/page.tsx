@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
+import type { Patient } from "@/lib/data-service"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -59,6 +60,75 @@ interface MedicalRecord {
   doctorNotes: string
 }
 
+// Normalize date strings or Firestore Timestamp objects into YYYY-MM-DD
+function formatRecordDate(value: unknown, fallback = new Date().toISOString().split("T")[0]): string {
+  if (!value) return fallback
+  if (typeof value === "string") {
+    return value.includes("T") ? value.split("T")[0] : value
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? fallback : value.toISOString().split("T")[0]
+  }
+  if (typeof value === "object") {
+    const ts = value as { toDate?: () => Date; seconds?: number }
+    if (typeof ts.toDate === "function") {
+      const d = ts.toDate()
+      return Number.isNaN(d.getTime()) ? fallback : d.toISOString().split("T")[0]
+    }
+    if (typeof ts.seconds === "number") {
+      return new Date(ts.seconds * 1000).toISOString().split("T")[0]
+    }
+  }
+  return fallback
+}
+
+type PatientSource = Omit<Partial<Patient>, "last_visit" | "created_at" | "treatment_plan"> & {
+  last_visit?: unknown
+  created_at?: unknown
+  treatment_plan?: {
+    diagnosis?: string
+    goals?: string | string[]
+    progress?: string
+  }
+}
+
+// Convert a patient record from Firestore or localStorage into MedicalRecord shape
+function mapPatientToMedicalRecord(
+  patient: PatientSource,
+  index: number,
+  usePatientId = true,
+  fallbackTotalSessions = 8,
+): MedicalRecord {
+  const createdDate = formatRecordDate(patient.last_visit ?? patient.created_at)
+  const rawGoals = patient.treatment_plan?.goals
+  const treatmentPlanText = Array.isArray(rawGoals) ? rawGoals.filter(Boolean).join(", ") : rawGoals
+
+  return {
+    id: usePatientId && patient.id ? String(patient.id) : `MR${String(index + 1).padStart(3, "0")}`,
+    patientName: patient.name || "Unknown Patient",
+    age: patient.demographics?.age || 0,
+    gender: patient.demographics?.gender || "Not specified",
+    phone: patient.phone || "Not provided",
+    email: patient.email || "Not provided",
+    lastVisit: createdDate,
+    diagnosis: patient.treatment_plan?.diagnosis || "Initial consultation pending",
+    treatmentType: patient.session_type === "in_clinic" ? "Gonstead Adjustment" : "Video Consultation",
+    status: patient.status === "completed" ? "Completed" : patient.status === "pending" ? "Ongoing" : "Follow-up",
+    sessionsCompleted: patient.sessions_completed || 0,
+    totalSessions: usePatientId ? (patient.total_sessions || fallbackTotalSessions) : fallbackTotalSessions,
+    nextAppointment: patient.appointment_date || "To be scheduled",
+    chiefComplaint: patient.notes || "General consultation",
+    medicalHistory: patient.medical_history || "Medical history to be collected during consultation",
+    currentMedications: "To be determined during consultation",
+    treatmentPlan: treatmentPlanText || "Gonstead chiropractic assessment and treatment plan",
+    progress: patient.treatment_plan?.progress || "Initial assessment pending",
+    doctorNotes:
+      patient.booking_source === "admin_dashboard"
+        ? "Patient added via admin dashboard. Assessment in progress."
+        : "Patient booked online. Initial consultation scheduled.",
+  }
+}
+
 export default function MedicalHistoryPage() {
   const router = useRouter()
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null)
@@ -71,15 +141,23 @@ export default function MedicalHistoryPage() {
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
 
-  // Protect route against unauthenticated access
+  // Protect route against unauthenticated access using Firebase Auth
   useEffect(() => {
-    const auth = localStorage.getItem("admin_authenticated") === "true"
-    const email = localStorage.getItem("admin_email")
-    if (!auth || !email) {
-      setIsAuthenticated(false)
-      router.replace("/admin/auth")
-    } else {
-      setIsAuthenticated(true)
+    let cancelled = false
+    const verify = async () => {
+      const { getCurrentUser } = await import("@/lib/data-service")
+      const { user } = await getCurrentUser()
+      if (cancelled) return
+      if (!user) {
+        setIsAuthenticated(false)
+        router.replace("/admin/auth")
+      } else {
+        setIsAuthenticated(true)
+      }
+    }
+    verify()
+    return () => {
+      cancelled = true
     }
   }, [router])
   
@@ -295,45 +373,25 @@ export default function MedicalHistoryPage() {
     }
   }, [records]) // Depend on records to trigger when they're loaded
 
-  // Load real medical records from Supabase AND localStorage
+  // Load real medical records from Firebase Firestore AND localStorage
   useEffect(() => {
     const loadMedicalRecords = async () => {
       try {
         setIsLoading(true)
-        console.log('[Medical History] Loading records from Supabase...')
+        console.log('[Medical History] Loading records from Firebase Firestore...')
         
         // Load from Firestore via data-service FIRST (primary source)
         try {
           const { getPatients } = await import('@/lib/data-service')
-          const { data: supabasePatients, error } = await getPatients()
+          const { data: firestorePatients, error } = await getPatients()
           
-          if (!error && supabasePatients && supabasePatients.length > 0) {
-            console.log(`[Medical History] Loaded ${supabasePatients.length} patients from Supabase`)
+          if (!error && firestorePatients && firestorePatients.length > 0) {
+            console.log(`[Medical History] Loaded ${firestorePatients.length} patients from Firestore`)
             
-            // Convert Supabase patients to medical records format
-            const convertedRecords = supabasePatients.map((patient: any, index: number) => ({
-              id: patient.id || `MR${String(index + 1).padStart(3, '0')}`,
-              patientName: patient.name || 'Unknown Patient',
-              age: patient.demographics?.age || 0,
-              gender: patient.demographics?.gender || 'Not specified',
-              phone: patient.phone || 'Not provided',
-              email: patient.email || 'Not provided',
-              lastVisit: patient.last_visit || patient.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
-              diagnosis: patient.treatment_plan?.diagnosis || 'Initial consultation pending',
-              treatmentType: patient.session_type === 'in_clinic' ? 'Gonstead Adjustment' : 'Video Consultation',
-              status: patient.status === 'completed' ? 'Completed' : patient.status === 'pending' ? 'Ongoing' : 'Follow-up',
-              sessionsCompleted: patient.sessions_completed || 0,
-              totalSessions: patient.total_sessions || 8,
-              nextAppointment: patient.appointment_date || 'To be scheduled',
-              chiefComplaint: patient.notes || 'General consultation',
-              medicalHistory: patient.medical_history || 'Medical history to be collected during consultation',
-              currentMedications: 'To be determined during consultation',
-              treatmentPlan: patient.treatment_plan?.goals || 'Gonstead chiropractic assessment and treatment plan',
-              progress: patient.treatment_plan?.progress || 'Initial assessment pending',
-              doctorNotes: patient.booking_source === 'admin_dashboard' 
-                ? 'Patient added via admin dashboard. Assessment in progress.'
-                : 'Patient booked online. Initial consultation scheduled.'
-            }))
+            // Convert Firestore patients to medical records format
+            const convertedRecords = firestorePatients.map((patient: PatientSource, index: number) =>
+              mapPatientToMedicalRecord(patient, index, true),
+            )
             
             setRecords(convertedRecords)
             setFilteredRecords(convertedRecords)
@@ -347,13 +405,13 @@ export default function MedicalHistoryPage() {
             }
             
             setIsLoading(false)
-            return // Exit early if Supabase load was successful
+            return // Exit early if Firestore load was successful
           }
-        } catch (supabaseError) {
-          console.error('[Medical History] Supabase load failed:', supabaseError)
+        } catch (firestoreError) {
+          console.error('[Medical History] Firestore load failed:', firestoreError)
         }
         
-        // FALLBACK: Load from localStorage if Supabase fails
+        // FALLBACK: Load from localStorage if Firestore fails
         console.log('[Medical History] Falling back to localStorage...')
         const storedRecords = localStorage.getItem("medical_records")
         
@@ -368,29 +426,9 @@ export default function MedicalHistoryPage() {
           if (patientRecords) {
             const patients = JSON.parse(patientRecords)
             console.log(`[Medical History] Converting ${patients.length} patient records from localStorage`)
-            const convertedRecords = patients.map((patient: any, index: number) => ({
-              id: `MR${String(index + 1).padStart(3, '0')}`,
-              patientName: patient.name || 'Unknown Patient',
-              age: patient.demographics?.age || 0,
-              gender: patient.demographics?.gender || 'Not specified',
-              phone: patient.phone || 'Not provided',
-              email: patient.email || 'Not provided',
-              lastVisit: patient.last_visit || patient.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
-              diagnosis: patient.treatment_plan?.diagnosis || 'Initial consultation pending',
-              treatmentType: patient.session_type === 'in_clinic' ? 'Gonstead Adjustment' : 'Video Consultation',
-              status: patient.status === 'completed' ? 'Completed' : patient.status === 'pending' ? 'Ongoing' : 'Follow-up',
-              sessionsCompleted: patient.sessions_completed || 0,
-              totalSessions: 8,
-              nextAppointment: patient.appointment_date || 'To be scheduled',
-              chiefComplaint: patient.notes || 'General consultation',
-              medicalHistory: patient.medical_history || 'Medical history to be collected during consultation',
-              currentMedications: 'To be determined during consultation',
-              treatmentPlan: patient.treatment_plan?.goals || 'Gonstead chiropractic assessment and treatment plan',
-              progress: patient.treatment_plan?.progress || 'Initial assessment pending',
-              doctorNotes: patient.booking_source === 'admin_dashboard' 
-                ? 'Patient added via admin dashboard. Assessment in progress.'
-                : 'Patient booked online. Initial consultation scheduled.'
-            }))
+            const convertedRecords = patients.map((patient: PatientSource, index: number) =>
+              mapPatientToMedicalRecord(patient, index, false),
+            )
             
             setRecords(convertedRecords)
             setFilteredRecords(convertedRecords)
@@ -430,43 +468,23 @@ export default function MedicalHistoryPage() {
     }
   }, [])
 
-  // Manual refresh function - Force reload from Supabase
+  // Manual refresh function - Force reload from Firebase Firestore
   const handleRefresh = async () => {
     setIsLoading(true)
-    console.log('[Medical History] Manual refresh triggered - loading from Supabase...')
+    console.log('[Medical History] Manual refresh triggered - loading from Firestore...')
     
     try {
       // Force reload from Firestore
       const { getPatients } = await import('@/lib/data-service')
-      const { data: supabasePatients, error } = await getPatients()
+      const { data: firestorePatients, error } = await getPatients()
       
-      if (!error && supabasePatients && supabasePatients.length > 0) {
-        console.log(`[Medical History] Refreshed ${supabasePatients.length} patients from Supabase`)
+      if (!error && firestorePatients && firestorePatients.length > 0) {
+        console.log(`[Medical History] Refreshed ${firestorePatients.length} patients from Firestore`)
         
         // Convert to medical records format
-        const convertedRecords = supabasePatients.map((patient: any, index: number) => ({
-          id: patient.id || `MR${String(index + 1).padStart(3, '0')}`,
-          patientName: patient.name || 'Unknown Patient',
-          age: patient.demographics?.age || 0,
-          gender: patient.demographics?.gender || 'Not specified',
-          phone: patient.phone || 'Not provided',
-          email: patient.email || 'Not provided',
-          lastVisit: patient.last_visit || patient.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
-          diagnosis: patient.treatment_plan?.diagnosis || 'Initial consultation pending',
-          treatmentType: patient.session_type === 'in_clinic' ? 'Gonstead Adjustment' : 'Video Consultation',
-          status: patient.status === 'completed' ? 'Completed' : patient.status === 'pending' ? 'Ongoing' : 'Follow-up',
-          sessionsCompleted: patient.sessions_completed || 0,
-          totalSessions: patient.total_sessions || 8,
-          nextAppointment: patient.appointment_date || 'To be scheduled',
-          chiefComplaint: patient.notes || 'General consultation',
-          medicalHistory: patient.medical_history || 'Medical history to be collected during consultation',
-          currentMedications: 'To be determined during consultation',
-          treatmentPlan: patient.treatment_plan?.goals || 'Gonstead chiropractic assessment and treatment plan',
-          progress: patient.treatment_plan?.progress || 'Initial assessment pending',
-          doctorNotes: patient.booking_source === 'admin_dashboard' 
-            ? 'Patient added via admin dashboard. Assessment in progress.'
-            : 'Patient booked online. Initial consultation scheduled.'
-        }))
+        const convertedRecords = firestorePatients.map((patient: PatientSource, index: number) =>
+          mapPatientToMedicalRecord(patient, index, true),
+        )
         
         setRecords(convertedRecords)
         setFilteredRecords(convertedRecords)
@@ -481,7 +499,7 @@ export default function MedicalHistoryPage() {
           description: `Loaded ${convertedRecords.length} medical records from database`,
         })
       } else {
-        console.log('[Medical History] No records in Supabase, checking localStorage...')
+        console.log('[Medical History] No records in Firestore, checking localStorage...')
         
         // Fallback to localStorage
         const storedRecords = localStorage.getItem("medical_records")
@@ -493,29 +511,9 @@ export default function MedicalHistoryPage() {
           setFilteredRecords(parsedRecords)
         } else if (patientRecords) {
           const patients = JSON.parse(patientRecords)
-          const convertedRecords = patients.map((patient: any, index: number) => ({
-            id: `MR${String(index + 1).padStart(3, '0')}`,
-            patientName: patient.name || 'Unknown Patient',
-            age: patient.demographics?.age || 0,
-            gender: patient.demographics?.gender || 'Not specified',
-            phone: patient.phone || 'Not provided',
-            email: patient.email || 'Not provided',
-            lastVisit: patient.last_visit || patient.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
-            diagnosis: patient.treatment_plan?.diagnosis || 'Initial consultation pending',
-            treatmentType: patient.session_type === 'in_clinic' ? 'Gonstead Adjustment' : 'Video Consultation',
-            status: patient.status === 'completed' ? 'Completed' : patient.status === 'pending' ? 'Ongoing' : 'Follow-up',
-            sessionsCompleted: patient.sessions_completed || 0,
-            totalSessions: 8,
-            nextAppointment: patient.appointment_date || 'To be scheduled',
-            chiefComplaint: patient.notes || 'General consultation',
-            medicalHistory: patient.medical_history || 'Medical history to be collected during consultation',
-            currentMedications: 'To be determined during consultation',
-            treatmentPlan: patient.treatment_plan?.goals || 'Gonstead chiropractic assessment and treatment plan',
-            progress: patient.treatment_plan?.progress || 'Initial assessment pending',
-            doctorNotes: patient.booking_source === 'admin_dashboard' 
-              ? 'Patient added via admin dashboard. Assessment in progress.'
-              : 'Patient booked online. Initial consultation scheduled.'
-          }))
+          const convertedRecords = patients.map((patient: PatientSource, index: number) =>
+            mapPatientToMedicalRecord(patient, index, false),
+          )
           
           setRecords(convertedRecords)
           setFilteredRecords(convertedRecords)
@@ -572,14 +570,13 @@ export default function MedicalHistoryPage() {
   const getStatusColor = (status: string) => {
     switch (status.toLowerCase()) {
       case "ongoing":
-        return "bg-blue-100 text-blue-800 dark:bg-blue-900/20 dark:text-blue-400"
+        return "bg-sky-50 text-[#0d5c75] border border-sky-200 dark:bg-sky-900/35 dark:text-sky-200 dark:border-sky-700/50 font-semibold"
       case "completed":
-        return "bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-400"
+        return "bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-900/35 dark:text-emerald-200 dark:border-emerald-700/50 font-semibold"
       case "follow-up":
-        return "text-[rgb(70,100,70)] dark:text-[rgb(150,200,150)]" 
-      // Custom inline styling for follow-up status with light green background
+        return "bg-teal-50 text-[#1d7a6e] border border-teal-200 dark:bg-teal-900/35 dark:text-teal-200 dark:border-teal-700/50 font-semibold"
       default:
-        return "bg-gray-100 text-gray-800 dark:bg-gray-900/20 dark:text-gray-400"
+        return "bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700 font-semibold"
     }
   }
 
@@ -604,19 +601,19 @@ export default function MedicalHistoryPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[rgb(220,230,229)] p-2 sm:p-4 md:p-6 space-y-6">
+    <div className="min-h-screen bg-gradient-to-br from-[#dce6e5] via-[#e7f0ee] to-[#d5e3e1] dark:from-[#041017] dark:via-[#071b26] dark:to-[#041017] p-2 sm:p-4 md:p-6 space-y-6">
       {/* Header matching Admin Dashboard */}
-      <header className="relative bg-white/40 backdrop-blur-xl shadow-[0_4px_16px_rgba(13,92,117,0.08)] border border-[#0d5c75]/15 p-3 sm:p-4 rounded-2xl overflow-hidden">
-        <div className="absolute inset-0 bg-gradient-to-r from-[#0d5c75]/5 via-white/20 to-[#2a9d8f]/5 pointer-events-none"></div>
+      <header className="relative bg-white/75 dark:bg-slate-900/80 backdrop-blur-xl shadow-[0_8px_24px_rgba(13,92,117,0.08)] border border-[#0d5c75]/15 dark:border-teal-500/20 p-3 sm:p-4 rounded-2xl overflow-hidden">
+        <div className="absolute inset-0 bg-gradient-to-r from-[#0d5c75]/5 via-white/30 to-[#2a9d8f]/10 dark:from-[#0d5c75]/15 dark:via-transparent dark:to-[#2a9d8f]/10 pointer-events-none"></div>
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-0.5 text-left">
-            <h1 className="text-xl sm:text-2xl font-bold text-[#0d5c75] font-poppins tracking-tight">
+          <div className="space-y-0.5 text-left pl-20 md:pl-0">
+            <h1 className="text-xl sm:text-2xl font-bold text-[#0d5c75] dark:text-white font-poppins tracking-tight">
               Medical History
             </h1>
-            <p className="text-xs sm:text-sm font-semibold text-[#2a9d8f] leading-none">
+            <p className="text-xs sm:text-sm font-semibold text-[#2a9d8f] dark:text-teal-300 leading-none">
               Patient Clinical Records Management
             </p>
-            <p className="text-[11px] text-gray-500 font-medium">
+            <p className="text-[11px] text-slate-500 dark:text-slate-300 font-medium">
               View diagnoses, treatment plans, and session histories
             </p>
           </div>
@@ -625,7 +622,7 @@ export default function MedicalHistoryPage() {
               onClick={handleRefresh}
               variant="outline"
               size="sm"
-              className="border-[#0d5c75]/30 text-[#0d5c75] bg-white/80 hover:bg-[#0d5c75] hover:text-white rounded-xl h-9 text-xs sm:text-sm font-medium shadow-xs"
+              className="border-[#0d5c75]/30 text-[#0d5c75] dark:text-teal-200 dark:border-teal-500/40 bg-white/90 dark:bg-slate-800/90 hover:bg-[#0d5c75] hover:text-white rounded-xl h-9 text-xs sm:text-sm font-medium shadow-xs"
               disabled={isLoading}
             >
               <RefreshCw className={`h-4 w-4 mr-1.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -634,7 +631,7 @@ export default function MedicalHistoryPage() {
             <Button 
               onClick={handleNewRecord}
               size="sm"
-              className="bg-[#0d5c75] hover:bg-[#0a4a5c] text-white rounded-xl h-9 text-xs sm:text-sm font-medium shadow-xs"
+              className="bg-gradient-to-r from-[#0d5c75] to-[#1a7b8c] hover:from-[#0a4a5c] hover:to-[#0d5c75] text-white rounded-xl h-9 text-xs sm:text-sm font-medium shadow-xs"
             >
               <Plus className="h-4 w-4 mr-1.5" />
               New Record
@@ -646,57 +643,57 @@ export default function MedicalHistoryPage() {
       <main className="space-y-6">
         {/* Statistics Cards */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
-          <Card className="border border-[#0d5c75]/15 bg-white shadow-md rounded-2xl">
+          <Card className="border border-[#0d5c75]/15 dark:border-teal-500/20 bg-white/95 dark:bg-slate-900/90 backdrop-blur-md shadow-sm hover:shadow-md transition-shadow rounded-2xl">
             <CardContent className="p-4 sm:p-5">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Total Records</p>
-                  <p className="text-2xl font-black text-[#0d5c75] mt-0.5">{totalRecords}</p>
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-300 uppercase tracking-wider">Total Records</p>
+                  <p className="text-2xl font-black text-[#0d5c75] dark:text-white mt-0.5">{totalRecords}</p>
                 </div>
-                <div className="w-10 h-10 bg-teal-50 rounded-xl flex items-center justify-center">
-                  <FileText className="h-5 w-5 text-[#0d5c75]" />
+                <div className="w-10 h-10 bg-teal-50 dark:bg-teal-950/60 border border-teal-100 dark:border-teal-800/40 rounded-xl flex items-center justify-center">
+                  <FileText className="h-5 w-5 text-[#0d5c75] dark:text-teal-300" />
                 </div>
               </div>
             </CardContent>
           </Card>
 
-          <Card className="border border-[#0d5c75]/15 bg-white shadow-md rounded-2xl">
+          <Card className="border border-[#0d5c75]/15 dark:border-teal-500/20 bg-white/95 dark:bg-slate-900/90 backdrop-blur-md shadow-sm hover:shadow-md transition-shadow rounded-2xl">
             <CardContent className="p-4 sm:p-5">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Completed</p>
-                  <p className="text-2xl font-black text-emerald-600 mt-0.5">{completedRecords}</p>
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-300 uppercase tracking-wider">Completed</p>
+                  <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">{completedRecords}</p>
                 </div>
-                <div className="w-10 h-10 bg-emerald-50 rounded-xl flex items-center justify-center">
-                  <CheckCircle className="h-5 w-5 text-emerald-600" />
+                <div className="w-10 h-10 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-100 dark:border-emerald-800/40 rounded-xl flex items-center justify-center">
+                  <CheckCircle className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
                 </div>
               </div>
             </CardContent>
           </Card>
 
-          <Card className="border border-[#0d5c75]/15 bg-white shadow-md rounded-2xl">
+          <Card className="border border-[#0d5c75]/15 dark:border-teal-500/20 bg-white/95 dark:bg-slate-900/90 backdrop-blur-md shadow-sm hover:shadow-md transition-shadow rounded-2xl">
             <CardContent className="p-4 sm:p-5">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Ongoing</p>
-                  <p className="text-2xl font-black text-[#2a9d8f] mt-0.5">{ongoingRecords}</p>
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-300 uppercase tracking-wider">Ongoing</p>
+                  <p className="text-2xl font-black text-[#2a9d8f] dark:text-teal-300 mt-0.5">{ongoingRecords}</p>
                 </div>
-                <div className="w-10 h-10 bg-teal-50 rounded-xl flex items-center justify-center">
-                  <Activity className="h-5 w-5 text-[#2a9d8f]" />
+                <div className="w-10 h-10 bg-teal-50 dark:bg-teal-950/60 border border-teal-100 dark:border-teal-800/40 rounded-xl flex items-center justify-center">
+                  <Activity className="h-5 w-5 text-[#2a9d8f] dark:text-teal-300" />
                 </div>
               </div>
             </CardContent>
           </Card>
 
-          <Card className="border border-[#0d5c75]/15 bg-white shadow-md rounded-2xl">
+          <Card className="border border-[#0d5c75]/15 dark:border-teal-500/20 bg-white/95 dark:bg-slate-900/90 backdrop-blur-md shadow-sm hover:shadow-md transition-shadow rounded-2xl">
             <CardContent className="p-4 sm:p-5">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Follow-up</p>
-                  <p className="text-2xl font-black text-amber-700 mt-0.5">{followUpRecords}</p>
+                  <p className="text-xs font-semibold text-slate-500 dark:text-slate-300 uppercase tracking-wider">Follow-up</p>
+                  <p className="text-2xl font-black text-sky-700 dark:text-sky-300 mt-0.5">{followUpRecords}</p>
                 </div>
-                <div className="w-10 h-10 bg-amber-50 rounded-xl flex items-center justify-center">
-                  <ClipboardList className="h-5 w-5 text-amber-600" />
+                <div className="w-10 h-10 bg-sky-50 dark:bg-sky-950/60 border border-sky-100 dark:border-sky-800/40 rounded-xl flex items-center justify-center">
+                  <ClipboardList className="h-5 w-5 text-sky-600 dark:text-sky-300" />
                 </div>
               </div>
             </CardContent>
@@ -704,7 +701,7 @@ export default function MedicalHistoryPage() {
         </div>
 
         {/* Search and Filters */}
-        <Card className="border border-[#0d5c75]/15 bg-white shadow-md rounded-2xl">
+        <Card className="border border-[#0d5c75]/15 dark:border-teal-500/20 bg-white/95 dark:bg-slate-900/90 backdrop-blur-md shadow-md rounded-2xl">
           <CardHeader className="bg-gradient-to-r from-[#0d5c75] to-[#2a9d8f] text-white px-5 py-3.5 rounded-t-2xl">
             <CardTitle className="text-sm sm:text-base font-semibold flex items-center gap-2">
               <Search className="h-4 w-4" />
@@ -714,17 +711,17 @@ export default function MedicalHistoryPage() {
           <CardContent className="p-4 sm:p-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
               <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#0d5c75]/50" />
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#0d5c75]/50 dark:text-teal-300/70" />
                 <Input
                   placeholder="Search by name, diagnosis, ID..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-9 h-10 bg-slate-50/70 border border-[#0d5c75]/20 text-[#0d5c75] placeholder:text-gray-400 focus:bg-white rounded-xl text-xs sm:text-sm"
+                  className="pl-9 h-10 bg-slate-50/80 dark:bg-slate-800/80 border border-[#0d5c75]/20 dark:border-teal-500/30 text-[#0d5c75] dark:text-white placeholder:text-gray-400 focus:bg-white dark:focus:bg-slate-800 rounded-xl text-xs sm:text-sm"
                 />
               </div>
 
               <Select value={statusFilter} onValueChange={setStatusFilter}>
-                <SelectTrigger className="h-10 bg-slate-50/70 border border-[#0d5c75]/20 text-gray-700 rounded-xl text-xs sm:text-sm">
+                <SelectTrigger className="h-10 bg-slate-50/80 dark:bg-slate-800/80 border border-[#0d5c75]/20 dark:border-teal-500/30 text-gray-700 dark:text-slate-100 rounded-xl text-xs sm:text-sm">
                   <SelectValue placeholder="Filter by status" />
                 </SelectTrigger>
                 <SelectContent>
@@ -736,7 +733,7 @@ export default function MedicalHistoryPage() {
               </Select>
 
               <Select value={treatmentFilter} onValueChange={setTreatmentFilter}>
-                <SelectTrigger className="h-10 bg-slate-50/70 border border-[#0d5c75]/20 text-gray-700 rounded-xl text-xs sm:text-sm">
+                <SelectTrigger className="h-10 bg-slate-50/80 dark:bg-slate-800/80 border border-[#0d5c75]/20 dark:border-teal-500/30 text-gray-700 dark:text-slate-100 rounded-xl text-xs sm:text-sm">
                   <SelectValue placeholder="Filter by treatment" />
                 </SelectTrigger>
                 <SelectContent>
@@ -754,7 +751,7 @@ export default function MedicalHistoryPage() {
                   setStatusFilter("all")
                   setTreatmentFilter("all")
                 }}
-                className="h-10 border-[#0d5c75]/30 text-[#0d5c75] hover:bg-teal-50 rounded-xl text-xs sm:text-sm font-medium"
+                className="h-10 border-[#0d5c75]/30 dark:border-teal-500/40 bg-white dark:bg-slate-800 text-[#0d5c75] dark:text-teal-200 hover:bg-teal-50 dark:hover:bg-teal-900/40 rounded-xl text-xs sm:text-sm font-medium"
               >
                 <Filter className="h-4 w-4 mr-1.5" />
                 Clear Filters
@@ -768,113 +765,133 @@ export default function MedicalHistoryPage() {
           {isLoading ? (
             <div className="flex items-center justify-center py-12">
               <div className="text-center">
-                <RefreshCw className="h-8 w-8 animate-spin text-[#0d5c75] mx-auto mb-4" />
-                <p className="text-gray-600 dark:text-gray-300">Loading medical records...</p>
+                <RefreshCw className="h-8 w-8 animate-spin text-[#0d5c75] dark:text-teal-300 mx-auto mb-4" />
+                <p className="text-slate-600 dark:text-slate-300 font-medium">Loading medical records...</p>
               </div>
             </div>
           ) : (
-            filteredRecords.map((record) => (
-              <Card key={record.id} className="border-[#0d5c75]/20 hover:shadow-lg transition-shadow">
-                <CardContent className="p-6">
-                  <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-                    {/* Patient Info */}
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <User className="h-4 w-4 text-[#0d5c75] dark:text-blue-400" />
-                        <h3 className="font-semibold text-[#0d5c75] dark:text-white">{record.patientName}</h3>
-                      </div>
-                      <p className="text-sm text-gray-600 dark:text-gray-300">
-                        {record.age} years • {record.gender}
-                      </p>
-                      <p className="text-sm text-gray-600 dark:text-gray-300 flex items-center gap-1">
-                        <Phone className="h-3 w-3" />
-                        {record.phone}
-                      </p>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">ID: {record.id}</p>
-                    </div>
+            filteredRecords.map((record) => {
+              const progressPct =
+                record.totalSessions > 0
+                  ? Math.min(100, Math.round((record.sessionsCompleted / record.totalSessions) * 100))
+                  : 0
 
-                    {/* Medical Info */}
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <Stethoscope className="h-4 w-4 text-[#2a9d8f] dark:text-green-400" />
-                        <h4 className="font-medium text-[#0d5c75] dark:text-white">Diagnosis</h4>
+              return (
+                <Card
+                  key={record.id}
+                  className="bg-white/95 dark:bg-slate-900/90 backdrop-blur-md border border-[#0d5c75]/15 dark:border-teal-500/20 border-l-4 border-l-[#2a9d8f] rounded-2xl shadow-sm hover:shadow-xl hover:border-[#0d5c75]/30 transition-all duration-200"
+                >
+                  <CardContent className="p-5 sm:p-6">
+                    <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
+                      {/* Patient Info */}
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-950/70 border border-teal-100 dark:border-teal-800/40 flex items-center justify-center shrink-0">
+                            <User className="h-4 w-4 text-[#0d5c75] dark:text-teal-300" />
+                          </div>
+                          <h3 className="font-semibold text-[#0d5c75] dark:text-white leading-tight">
+                            {record.patientName}
+                          </h3>
+                        </div>
+                        <p className="text-sm text-slate-600 dark:text-slate-300">
+                          {record.age} years • {record.gender}
+                        </p>
+                        <p className="text-sm text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                          <Phone className="h-3.5 w-3.5 text-[#2a9d8f]" />
+                          {record.phone}
+                        </p>
+                        <span className="inline-block text-[11px] font-mono font-semibold text-[#0d5c75] dark:text-teal-200 bg-[#0d5c75]/10 dark:bg-teal-900/40 border border-[#0d5c75]/15 dark:border-teal-700/40 px-2.5 py-0.5 rounded-full">
+                          ID: {record.id}
+                        </span>
                       </div>
-                      <p className="text-sm text-gray-600 dark:text-gray-300">{record.diagnosis}</p>
-                      <p className="text-sm text-gray-500 dark:text-gray-400">{record.treatmentType}</p>
-                      <Badge className={getStatusColor(record.status)}>{record.status}</Badge>
-                    </div>
 
-                    {/* Progress Info */}
-                    <div className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <TrendingUp className="h-4 w-4 text-[#2a9d8f] dark:text-green-400" />
-                        <h4 className="font-medium text-[#0d5c75] dark:text-white">Progress</h4>
+                      {/* Medical Info */}
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center shrink-0">
+                            <Stethoscope className="h-4 w-4 text-[#2a9d8f] dark:text-teal-300" />
+                          </div>
+                          <h4 className="font-semibold text-[#0d5c75] dark:text-white">Diagnosis</h4>
+                        </div>
+                        <p className="text-sm text-slate-700 dark:text-slate-200 font-medium">{record.diagnosis}</p>
+                        <p className="text-sm text-slate-500 dark:text-slate-400">{record.treatmentType}</p>
+                        <Badge className={getStatusColor(record.status)}>{record.status}</Badge>
                       </div>
-                      <p className="text-sm text-gray-600 dark:text-gray-300">
-                        {record.sessionsCompleted} of {record.totalSessions} sessions
-                      </p>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-                        <div
-                          className="bg-[#2a9d8f] h-2 rounded-full"
-                          style={{ width: `${(record.sessionsCompleted / record.totalSessions) * 100}%` }}
-                        ></div>
-                      </div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400">Last visit: {record.lastVisit}</p>
-                    </div>
 
-                    {/* Actions */}
-                    <div className="flex flex-col gap-2">
-                      <Button
-                        onClick={() => handleViewDetails(record)}
-                        className="bg-[#0d5c75] hover:bg-[#0a4a5c] text-white"
-                        size="sm"
-                      >
-                        <Eye className="h-4 w-4 mr-2" />
-                        View Details
-                      </Button>
-                      <Button
-                        onClick={() => handlePrintRecord(record)}
-                        variant="outline"
-                        className="border-[#0d5c75] text-[#0d5c75] hover:bg-[#0d5c75] hover:text-white"
-                        size="sm"
-                      >
-                        <Printer className="h-4 w-4 mr-2" />
-                        Print
-                      </Button>
-                      <Button
-                        onClick={() => handleEditRecord(record)}
-                        variant="outline"
-                        className="border-[#2a9d8f] text-[#2a9d8f] hover:bg-[#2a9d8f] hover:text-white bg-transparent"
-                        size="sm"
-                      >
-                        <Edit className="h-4 w-4 mr-2" />
-                        Edit
-                      </Button>
-                      <Button
-                        onClick={() => handleRemoveRecord(record.id)}
-                        variant="destructive"
-                        className="bg-red-600 hover:bg-red-700 text-white"
-                        size="sm"
-                      >
-                        <Trash2 className="h-4 w-4 mr-2" />
-                        Remove
-                      </Button>
+                      {/* Progress Info */}
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-lg bg-teal-50 dark:bg-teal-950/60 flex items-center justify-center shrink-0">
+                            <TrendingUp className="h-4 w-4 text-[#2a9d8f] dark:text-teal-300" />
+                          </div>
+                          <h4 className="font-semibold text-[#0d5c75] dark:text-white">Progress</h4>
+                        </div>
+                        <p className="text-sm text-slate-700 dark:text-slate-200 font-medium">
+                          {record.sessionsCompleted} of {record.totalSessions} sessions
+                        </p>
+                        <div className="w-full bg-teal-100/70 dark:bg-slate-800 rounded-full h-2.5 overflow-hidden">
+                          <div
+                            className="bg-gradient-to-r from-[#0d5c75] to-[#2a9d8f] h-2.5 rounded-full transition-all duration-300"
+                            style={{ width: `${progressPct}%` }}
+                          ></div>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">Last visit: {record.lastVisit}</p>
+                      </div>
+
+                      {/* Actions */}
+                      <div className="flex flex-col gap-2">
+                        <Button
+                          onClick={() => handleViewDetails(record)}
+                          className="bg-gradient-to-r from-[#0d5c75] to-[#1a7b8c] hover:from-[#0a4a5c] hover:to-[#0d5c75] text-white rounded-xl shadow-xs font-medium"
+                          size="sm"
+                        >
+                          <Eye className="h-4 w-4 mr-2" />
+                          View Details
+                        </Button>
+                        <Button
+                          onClick={() => handlePrintRecord(record)}
+                          variant="outline"
+                          className="border-[#0d5c75]/35 bg-white hover:bg-[#0d5c75] text-[#0d5c75] hover:text-white dark:bg-slate-800/80 dark:border-teal-500/40 dark:text-teal-200 dark:hover:bg-[#0d5c75] dark:hover:text-white rounded-xl font-medium transition-colors"
+                          size="sm"
+                        >
+                          <Printer className="h-4 w-4 mr-2" />
+                          Print
+                        </Button>
+                        <Button
+                          onClick={() => handleEditRecord(record)}
+                          variant="outline"
+                          className="border-[#2a9d8f]/45 bg-teal-50/75 hover:bg-[#2a9d8f] text-[#1a756a] hover:text-white dark:bg-teal-950/45 dark:border-teal-500/40 dark:text-teal-300 dark:hover:bg-[#2a9d8f] dark:hover:text-white rounded-xl font-medium transition-colors"
+                          size="sm"
+                        >
+                          <Edit className="h-4 w-4 mr-2" />
+                          Edit
+                        </Button>
+                        <Button
+                          onClick={() => handleRemoveRecord(record.id)}
+                          variant="destructive"
+                          className="bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-xs font-medium"
+                          size="sm"
+                        >
+                          <Trash2 className="h-4 w-4 mr-2" />
+                          Remove
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                </CardContent>
-              </Card>
-            ))
+                  </CardContent>
+                </Card>
+              )
+            })
           )}
         </div>
 
         {!isLoading && filteredRecords.length === 0 && (
-          <Card className="border-[#0d5c75]/20">
+          <Card className="border border-[#0d5c75]/15 dark:border-teal-500/20 bg-white/95 dark:bg-slate-900/90 backdrop-blur-md shadow-md rounded-2xl">
             <CardContent className="p-12 text-center">
-              <FileText className="h-16 w-16 text-gray-400 mx-auto mb-4" />
-              <h3 className="text-lg font-semibold text-gray-600 dark:text-gray-300 mb-2">
+              <FileText className="h-16 w-16 text-[#0d5c75]/40 dark:text-teal-400/50 mx-auto mb-4" />
+              <h3 className="text-lg font-semibold text-[#0d5c75] dark:text-white mb-2">
                 {records.length === 0 ? 'No Medical Records Available' : 'No Records Found'}
               </h3>
-              <p className="text-gray-500 dark:text-gray-400">
+              <p className="text-slate-500 dark:text-slate-300">
                 {records.length === 0 
                   ? 'No patient data found. Add patients through the admin dashboard or online booking to see medical records here.'
                   : 'No medical records match your current search criteria. Try adjusting your filters.'}
@@ -882,7 +899,7 @@ export default function MedicalHistoryPage() {
               {records.length === 0 && (
                 <Button 
                   onClick={handleRefresh}
-                  className="mt-4 bg-[#0d5c75] hover:bg-[#0a4a5c] text-white"
+                  className="mt-4 bg-[#0d5c75] hover:bg-[#0a4a5c] text-white rounded-xl"
                 >
                   <RefreshCw className="h-4 w-4 mr-2" />
                   Refresh Data
@@ -907,15 +924,15 @@ export default function MedicalHistoryPage() {
           {selectedRecord && (
             <div className="space-y-6">
               <Tabs defaultValue="overview" className="w-full">
-                <TabsList className="grid w-full grid-cols-4">
-                  <TabsTrigger value="overview">Overview</TabsTrigger>
-                  <TabsTrigger value="medical">Medical Info</TabsTrigger>
-                  <TabsTrigger value="treatment">Treatment</TabsTrigger>
-                  <TabsTrigger value="progress">Progress</TabsTrigger>
+                <TabsList className="grid w-full grid-cols-4 bg-teal-50/80 dark:bg-slate-800 border border-[#0d5c75]/15 rounded-xl p-1">
+                  <TabsTrigger value="overview" className="rounded-lg data-[state=active]:bg-white data-[state=active]:text-[#0d5c75] dark:data-[state=active]:bg-slate-900 dark:data-[state=active]:text-white">Overview</TabsTrigger>
+                  <TabsTrigger value="medical" className="rounded-lg data-[state=active]:bg-white data-[state=active]:text-[#0d5c75] dark:data-[state=active]:bg-slate-900 dark:data-[state=active]:text-white">Medical Info</TabsTrigger>
+                  <TabsTrigger value="treatment" className="rounded-lg data-[state=active]:bg-white data-[state=active]:text-[#0d5c75] dark:data-[state=active]:bg-slate-900 dark:data-[state=active]:text-white">Treatment</TabsTrigger>
+                  <TabsTrigger value="progress" className="rounded-lg data-[state=active]:bg-white data-[state=active]:text-[#0d5c75] dark:data-[state=active]:bg-slate-900 dark:data-[state=active]:text-white">Progress</TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="overview" className="space-y-4">
-                  <Card>
+                  <Card className="bg-slate-50/85 dark:bg-slate-800/70 border border-[#0d5c75]/15 dark:border-teal-500/20 rounded-xl shadow-xs">
                     <CardHeader>
                       <CardTitle className="text-[#0d5c75] dark:text-white">Patient Information</CardTitle>
                     </CardHeader>
@@ -951,7 +968,7 @@ export default function MedicalHistoryPage() {
                 </TabsContent>
 
                 <TabsContent value="medical" className="space-y-4">
-                  <Card>
+                  <Card className="bg-slate-50/85 dark:bg-slate-800/70 border border-[#0d5c75]/15 dark:border-teal-500/20 rounded-xl shadow-xs">
                     <CardHeader>
                       <CardTitle className="text-[#0d5c75] dark:text-white">Medical Information</CardTitle>
                     </CardHeader>
@@ -979,7 +996,7 @@ export default function MedicalHistoryPage() {
                 </TabsContent>
 
                 <TabsContent value="treatment" className="space-y-4">
-                  <Card>
+                  <Card className="bg-slate-50/85 dark:bg-slate-800/70 border border-[#0d5c75]/15 dark:border-teal-500/20 rounded-xl shadow-xs">
                     <CardHeader>
                       <CardTitle className="text-[#0d5c75] dark:text-white">Treatment Information</CardTitle>
                     </CardHeader>
@@ -1005,7 +1022,7 @@ export default function MedicalHistoryPage() {
                 </TabsContent>
 
                 <TabsContent value="progress" className="space-y-4">
-                  <Card>
+                  <Card className="bg-slate-50/85 dark:bg-slate-800/70 border border-[#0d5c75]/15 dark:border-teal-500/20 rounded-xl shadow-xs">
                     <CardHeader>
                       <CardTitle className="text-[#0d5c75] dark:text-white">Treatment Progress</CardTitle>
                     </CardHeader>
@@ -1073,7 +1090,7 @@ export default function MedicalHistoryPage() {
           
           <div className="space-y-6">
             {/* Patient Information */}
-            <Card>
+            <Card className="bg-slate-50/85 dark:bg-slate-800/70 border border-[#0d5c75]/15 dark:border-teal-500/20 rounded-xl shadow-xs">
               <CardHeader>
                 <CardTitle className="text-[#0d5c75] dark:text-white">Patient Information</CardTitle>
               </CardHeader>
@@ -1140,7 +1157,7 @@ export default function MedicalHistoryPage() {
             </Card>
 
             {/* Medical Information */}
-            <Card>
+            <Card className="bg-slate-50/85 dark:bg-slate-800/70 border border-[#0d5c75]/15 dark:border-teal-500/20 rounded-xl shadow-xs">
               <CardHeader>
                 <CardTitle className="text-[#0d5c75] dark:text-white">Medical Information</CardTitle>
               </CardHeader>
@@ -1204,7 +1221,7 @@ export default function MedicalHistoryPage() {
             </Card>
 
             {/* Treatment Plan */}
-            <Card>
+            <Card className="bg-slate-50/85 dark:bg-slate-800/70 border border-[#0d5c75]/15 dark:border-teal-500/20 rounded-xl shadow-xs">
               <CardHeader>
                 <CardTitle className="text-[#0d5c75] dark:text-white">Treatment Plan</CardTitle>
               </CardHeader>
@@ -1290,7 +1307,7 @@ export default function MedicalHistoryPage() {
           {editingRecord && (
             <div className="space-y-6">
               {/* Patient Information */}
-              <Card>
+              <Card className="bg-slate-50/85 dark:bg-slate-800/70 border border-[#0d5c75]/15 dark:border-teal-500/20 rounded-xl shadow-xs">
                 <CardHeader>
                   <CardTitle className="text-[#0d5c75] dark:text-white">Patient Information</CardTitle>
                 </CardHeader>
@@ -1353,7 +1370,7 @@ export default function MedicalHistoryPage() {
               </Card>
 
               {/* Medical Information */}
-              <Card>
+              <Card className="bg-slate-50/85 dark:bg-slate-800/70 border border-[#0d5c75]/15 dark:border-teal-500/20 rounded-xl shadow-xs">
                 <CardHeader>
                   <CardTitle className="text-[#0d5c75] dark:text-white">Medical Information</CardTitle>
                 </CardHeader>
@@ -1413,7 +1430,7 @@ export default function MedicalHistoryPage() {
               </Card>
 
               {/* Treatment Plan */}
-              <Card>
+              <Card className="bg-slate-50/85 dark:bg-slate-800/70 border border-[#0d5c75]/15 dark:border-teal-500/20 rounded-xl shadow-xs">
                 <CardHeader>
                   <CardTitle className="text-[#0d5c75] dark:text-white">Treatment Plan</CardTitle>
                 </CardHeader>

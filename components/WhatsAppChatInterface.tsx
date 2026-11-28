@@ -34,7 +34,14 @@ import {
   Wifi,
   WifiOff
 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import {
+  createStaffChatMessageFirestore,
+  getAllStaffChatMessagesFirestore,
+  getAllUserStatusesFirestore,
+  markMessagesReadFirestore,
+  subscribeStaffChatMessagesFirestore,
+  upsertUserStatusFirestore,
+} from '@/lib/firebase-chat-db'
 import { useToast } from '@/hooks/use-toast'
 import WhatsAppMessageMenu from './WhatsAppMessageMenu'
 import WhatsAppMediaRecorder from './WhatsAppMediaRecorder'
@@ -143,15 +150,13 @@ export default function WhatsAppChatInterface({
   useEffect(() => {
     const updateOnlineStatus = async () => {
       try {
-        await supabase
-          .from('user_status')
-          .upsert({
-            user_id: currentUserId,
-            user_name: currentUserName,
-            user_role: currentUserRole,
-            is_online: true,
-            last_seen: new Date().toISOString()
-          })
+        await upsertUserStatusFirestore({
+          user_id: currentUserId,
+          user_name: currentUserName,
+          user_role: currentUserRole,
+          is_online: true,
+          last_seen: new Date().toISOString()
+        })
       } catch (error) {
         console.error('Error updating online status:', error)
       }
@@ -160,18 +165,16 @@ export default function WhatsAppChatInterface({
     if (currentUserId) {
       updateOnlineStatus()
       const interval = setInterval(updateOnlineStatus, 30000)
-      
+
       return () => {
         clearInterval(interval)
-        supabase
-          .from('user_status')
-          .upsert({
-            user_id: currentUserId,
-            user_name: currentUserName,
-            user_role: currentUserRole,
-            is_online: false,
-            last_seen: new Date().toISOString()
-          })
+        upsertUserStatusFirestore({
+          user_id: currentUserId,
+          user_name: currentUserName,
+          user_role: currentUserRole,
+          is_online: false,
+          last_seen: new Date().toISOString()
+        }).catch(() => {})
       }
     }
   }, [currentUserId, currentUserName, currentUserRole])
@@ -472,38 +475,17 @@ export default function WhatsAppChatInterface({
       
       console.log('Sending media message data:', messageData)
       
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .insert(messageData)
-        .select()
-        .single()
-
-      if (error) {
-        console.error('Insert error:', error)
-        console.error('Error details:', JSON.stringify(error, null, 2))
-        throw error
-      }
-
-      console.log('Media message sent successfully:', data)
-
-      // Update delivered status
-      setTimeout(async () => {
-        try {
-          await supabase
-            .from('chat_messages')
-            .update({ 
-              delivered: true, 
-              delivered_at: new Date().toISOString() 
-            })
-            .eq('id', data.id)
-        } catch (updateError) {
-          console.warn('Error updating delivered status:', updateError)
-        }
-      }, 1000)
+      await createStaffChatMessageFirestore({
+        ...messageData,
+        message: messageData.message || '',
+        read: false,
+        delivered: true,
+        delivered_at: new Date().toISOString(),
+        created_at: messageData.created_at || new Date().toISOString(),
+      })
 
     } catch (error) {
       console.error('Error sending media message:', error)
-      console.error('Full error details:', JSON.stringify(error, null, 2))
       toast({
         title: "Failed to send media",
         description: "Please check your connection and try again",
@@ -517,123 +499,65 @@ export default function WhatsAppChatInterface({
   // Load chat users
   const loadChatUsers = async () => {
     try {
-      let query = supabase.from('user_status').select('*')
-      
-      if (currentUserRole === 'admin') {
-        // Admin sees all staff members only
-        query = query.eq('user_role', 'staff')
-      } else if (currentUserRole === 'staff') {
-        // Staff sees only admin (no more staff-to-staff individual chats)
-        // Staff-to-staff communication happens in the team group
-        query = query.eq('user_role', 'admin')
-      }
-      
-      const { data, error } = await query.order('user_name')
+      const [allStatuses, allMessages] = await Promise.all([
+        getAllUserStatusesFirestore(),
+        getAllStaffChatMessagesFirestore(),
+      ])
 
-      if (error) throw error
+      const targetRole = currentUserRole === 'admin' ? 'staff' : 'admin'
+      const filteredUsers = allStatuses
+        .filter((u) => u.user_role === targetRole)
+        .sort((a, b) => a.user_name.localeCompare(b.user_name))
 
-      const usersWithUnread = await Promise.all(
-        (data || []).map(async (user: any) => {
-          // Count unread messages from this user
-          const { data: unreadData } = await supabase
-            .from('chat_messages')
-            .select('id')
-            .eq('sender_id', user.user_id)
-            .eq('receiver_id', currentUserId)
-            .eq('read', false)
-            .eq('chat_type', 'individual')
+      const usersWithUnread = filteredUsers.map((user) => {
+        const individualMsgs = allMessages.filter(
+          (m) =>
+            m.chat_type !== 'group' &&
+            ((m.sender_id === currentUserId && m.receiver_id === user.user_id) ||
+              (m.sender_id === user.user_id && m.receiver_id === currentUserId)),
+        )
+        const unreadCount = individualMsgs.filter((m) => m.sender_id === user.user_id && !m.read).length
+        const lastMsg = individualMsgs[individualMsgs.length - 1]
 
-          // Get last message
-          const { data: lastMsgData } = await supabase
-            .from('chat_messages')
-            .select('message, created_at')
-            .or(`and(sender_id.eq.${currentUserId},receiver_id.eq.${user.user_id},chat_type.eq.individual),and(sender_id.eq.${user.user_id},receiver_id.eq.${currentUserId},chat_type.eq.individual)`)
-            .order('created_at', { ascending: false })
-            .limit(1)
-            .single()
-
-          // For admin: Check if this staff member is active in team group chat
-          let staffCommunicationIndicator = null
-          if (currentUserRole === 'admin' && user.user_role === 'staff') {
-            try {
-              // Check for recent activity in team group by this staff member
-              const { data: groupActivity } = await supabase
-                .from('chat_messages')
-                .select('message, created_at')
-                .eq('sender_id', user.user_id)
-                .eq('chat_type', 'group')
-                .order('created_at', { ascending: false })
-                .limit(1)
-                .single()
-
-              if (groupActivity) {
-                staffCommunicationIndicator = {
-                  with: 'Team Group',
-                  message: groupActivity.message,
-                  time: groupActivity.created_at
-                }
-              }
-            } catch (err) {
-              // Ignore errors in staff communication tracking
+        let staffCommunicationIndicator = null
+        if (currentUserRole === 'admin' && user.user_role === 'staff') {
+          const groupMsgs = allMessages.filter((m) => m.sender_id === user.user_id && m.chat_type === 'group')
+          const lastGroupActivity = groupMsgs[groupMsgs.length - 1]
+          if (lastGroupActivity) {
+            staffCommunicationIndicator = {
+              with: 'Team Group',
+              message: lastGroupActivity.message,
+              time: lastGroupActivity.created_at,
             }
           }
-
-          return {
-            ...user,
-            unread_count: unreadData?.length || 0,
-            last_message: lastMsgData?.message || '',
-            last_message_time: lastMsgData?.created_at || '',
-            staff_communication: staffCommunicationIndicator
-          }
-        })
-      )
-
-      // Add group chat entry
-      let groupChat
-      try {
-        const groupUnreadData = await supabase
-          .from('chat_messages')
-          .select('id')
-          .eq('chat_type', 'group')
-          .neq('sender_id', currentUserId)
-          .eq('read', false)
-
-        const { data: lastGroupMsg } = await supabase
-          .from('chat_messages')
-          .select('message, created_at, sender_name')
-          .eq('chat_type', 'group')
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .single()
-
-        groupChat = {
-          user_id: 'group-chat',
-          user_name: 'Team Group',
-          user_role: 'group',
-          is_online: true,
-          last_seen: new Date().toISOString(),
-          unread_count: groupUnreadData?.length || 0,
-          last_message: lastGroupMsg?.message || '',
-          last_message_time: lastGroupMsg?.created_at || ''
         }
-      } catch (groupError) {
-        console.warn('Group chat not available yet, adding placeholder')
-        // Fallback if chat_type column doesn't exist
-        groupChat = {
-          user_id: 'group-chat',
-          user_name: 'Team Group',
-          user_role: 'group',
-          is_online: true,
-          last_seen: new Date().toISOString(),
-          unread_count: 0,
-          last_message: 'Group chat coming soon!',
-          last_message_time: ''
+
+        return {
+          ...user,
+          unread_count: unreadCount,
+          last_message: lastMsg?.message || '',
+          last_message_time: lastMsg?.created_at || '',
+          staff_communication: staffCommunicationIndicator,
         }
+      })
+
+      const groupMsgs = allMessages.filter((m) => m.chat_type === 'group')
+      const groupUnread = groupMsgs.filter((m) => m.sender_id !== currentUserId && !m.read).length
+      const lastGroupMsg = groupMsgs[groupMsgs.length - 1]
+
+      const groupChat = {
+        user_id: 'group-chat',
+        user_name: 'Team Group',
+        user_role: 'group',
+        is_online: true,
+        last_seen: new Date().toISOString(),
+        unread_count: groupUnread,
+        last_message: lastGroupMsg?.message || '',
+        last_message_time: lastGroupMsg?.created_at || ''
       }
 
       setChatUsers([...usersWithUnread, groupChat])
-      
-      // Set unread counts
+
       const counts: Record<string, number> = {}
       usersWithUnread.forEach(user => {
         counts[user.user_id] = user.unread_count
@@ -641,7 +565,6 @@ export default function WhatsAppChatInterface({
       counts['group-chat'] = groupChat.unread_count
       setUnreadCounts(counts)
 
-      // Auto-select first chat if none selected
       if (!selectedChat && usersWithUnread.length > 0) {
         setSelectedChat(usersWithUnread[0].user_id)
       }
@@ -656,69 +579,28 @@ export default function WhatsAppChatInterface({
 
     setIsLoading(true)
     try {
-      let query = supabase.from('chat_messages').select('*').order('created_at', { ascending: true })
+      const allMsgs = await getAllStaffChatMessagesFirestore()
+      const filtered = allMsgs.filter((msg) => {
+        if (selectedChat === 'group-chat') return msg.chat_type === 'group'
+        return (
+          (msg.sender_id === currentUserId && msg.receiver_id === selectedChat) ||
+          (msg.sender_id === selectedChat && msg.receiver_id === currentUserId)
+        )
+      }) as unknown as ChatMessage[]
 
-      if (selectedChat === 'group-chat') {
-        // Load group messages - try with chat_type first, fallback to all messages
-        try {
-          query = query.eq('chat_type', 'group')
-        } catch (err) {
-          console.warn('chat_type column not found, loading all messages for group')
-          // Fallback: load all messages if chat_type column doesn't exist
-        }
-      } else {
-        // Load individual messages
-        try {
-          query = query.or(`and(sender_id.eq.${currentUserId},receiver_id.eq.${selectedChat},chat_type.eq.individual),and(sender_id.eq.${selectedChat},receiver_id.eq.${currentUserId},chat_type.eq.individual)`)
-        } catch (err) {
-          console.warn('chat_type column not found, using simple query')
-          // Fallback: simple query without chat_type
-          query = query.or(`and(sender_id.eq.${currentUserId},receiver_id.eq.${selectedChat}),and(sender_id.eq.${selectedChat},receiver_id.eq.${currentUserId})`)
-        }
-      }
+      setMessages(filtered)
 
-      const { data, error } = await query
+      const unreadMessages =
+        selectedChat === 'group-chat'
+          ? filtered.filter((msg) => msg.sender_id !== currentUserId && !msg.read)
+          : filtered.filter((msg) => msg.sender_id === selectedChat && !msg.read)
 
-      if (error) {
-        console.error('Supabase query error:', error)
-        throw error
-      }
-
-      setMessages(data || [])
-      
-      // Mark messages as read
-      let unreadMessages = []
-      if (selectedChat === 'group-chat') {
-        // Mark unread group messages
-        unreadMessages = data?.filter(msg => 
-          msg.sender_id !== currentUserId && !msg.read
-        ) || []
-      } else {
-        // Mark unread individual messages
-        unreadMessages = data?.filter(msg => 
-          msg.sender_id === selectedChat && !msg.read
-        ) || []
-      }
-      
       if (unreadMessages.length > 0) {
-        try {
-          await supabase
-            .from('chat_messages')
-            .update({ 
-              read: true, 
-              read_at: new Date().toISOString() 
-            })
-            .in('id', unreadMessages.map(msg => msg.id))
-          
-          // Update unread count
-          setUnreadCounts(prev => ({
-            ...prev,
-            [selectedChat]: 0
-          }))
-        } catch (updateError) {
-          console.warn('Error marking messages as read:', updateError)
-          // Continue even if marking as read fails
-        }
+        await markMessagesReadFirestore(unreadMessages.map((msg) => msg.id))
+        setUnreadCounts((prev) => ({
+          ...prev,
+          [selectedChat]: 0,
+        }))
       }
     } catch (error) {
       console.error('Error loading messages:', error)
@@ -738,10 +620,11 @@ export default function WhatsAppChatInterface({
       loadChatUsers()
       setupRealtimeSubscription()
     }
-    
+
     return () => {
-      if (subscriptionRef.current) {
-        supabase.removeChannel(subscriptionRef.current)
+      if (typeof subscriptionRef.current === 'function') {
+        subscriptionRef.current()
+        subscriptionRef.current = null
       }
     }
   }, [isOpen])
@@ -753,77 +636,26 @@ export default function WhatsAppChatInterface({
   }, [isOpen, selectedChat])
 
   const setupRealtimeSubscription = () => {
-    if (subscriptionRef.current) {
-      supabase.removeChannel(subscriptionRef.current)
+    if (typeof subscriptionRef.current === 'function') {
+      subscriptionRef.current()
     }
 
-    const channel = supabase
-      .channel('chat_messages')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'chat_messages'
-        },
-        (payload) => {
-          if (payload.eventType === 'INSERT') {
-            const newMessage = payload.new as ChatMessage
-            
-            let shouldUpdate = false
-            
-            if (newMessage.chat_type === 'group') {
-              // Group message - show if we're in group chat
-              shouldUpdate = selectedChat === 'group-chat'
-            } else {
-              // Individual message
-              shouldUpdate = (newMessage.sender_id === currentUserId && newMessage.receiver_id === selectedChat) ||
-                           (newMessage.sender_id === selectedChat && newMessage.receiver_id === currentUserId)
-            }
-            
-            if (shouldUpdate) {
-              setMessages(prev => [...prev, newMessage])
-            }
-            
-            // Show notification for messages not from current user
-            if (newMessage.sender_id !== currentUserId) {
-              let shouldNotify = false
-              
-              if (newMessage.chat_type === 'group') {
-                // Notify for group messages if not in group chat
-                shouldNotify = selectedChat !== 'group-chat'
-              } else {
-                // Notify for individual messages if not in that chat
-                shouldNotify = selectedChat !== newMessage.sender_id
-              }
-              
-              if (shouldNotify && !isOpen) {
-                setUnreadCounts(prev => ({
-                  ...prev,
-                  [newMessage.chat_type === 'group' ? 'group-chat' : newMessage.sender_id]: 
-                    (prev[newMessage.chat_type === 'group' ? 'group-chat' : newMessage.sender_id] || 0) + 1
-                }))
-                toast({
-                  title: `New message${newMessage.chat_type === 'group' ? ' in Team Group' : ` from ${newMessage.sender_name}`}`,
-                  description: newMessage.message.substring(0, 50) + (newMessage.message.length > 50 ? "..." : ""),
-                  duration: 3000
-                })
-              }
-            }
-            
-            // Reload chat users to update online status and last message
-            loadChatUsers()
-          } else if (payload.eventType === 'UPDATE') {
-            const updatedMessage = payload.new as ChatMessage
-            setMessages(prev => prev.map(msg => 
-              msg.id === updatedMessage.id ? updatedMessage : msg
-            ))
-          }
-        }
-      )
-      .subscribe()
+    const unsubscribe = subscribeStaffChatMessagesFirestore((allMsgs) => {
+      if (selectedChat === 'group-chat') {
+        setMessages(allMsgs.filter((m) => m.chat_type === 'group') as unknown as ChatMessage[])
+      } else if (selectedChat) {
+        setMessages(
+          allMsgs.filter(
+            (m) =>
+              (m.sender_id === currentUserId && m.receiver_id === selectedChat) ||
+              (m.sender_id === selectedChat && m.receiver_id === currentUserId),
+          ) as unknown as ChatMessage[],
+        )
+      }
+      loadChatUsers()
+    })
 
-    subscriptionRef.current = channel
+    subscriptionRef.current = unsubscribe
   }
 
   // Auto-scroll to bottom
@@ -840,81 +672,23 @@ export default function WhatsAppChatInterface({
     setIsLoading(true)
 
     try {
-      let messageData: any = {
+      const selectedUser = chatUsers.find(user => user.user_id === selectedChat)
+      await createStaffChatMessageFirestore({
         sender_id: currentUserId,
         sender_name: currentUserName,
         sender_role: currentUserRole,
+        receiver_id: selectedChat === 'group-chat' ? 'group' : selectedChat,
+        receiver_role: selectedChat === 'group-chat' ? 'staff' : ((selectedUser?.user_role as 'admin' | 'staff') || 'staff'),
+        chat_type: selectedChat === 'group-chat' ? 'group' : 'individual',
         message: messageText,
         read: false,
         delivered: true,
         delivered_at: new Date().toISOString(),
-        created_at: new Date().toISOString()
-      }
-
-      // Only add expires_at if column exists
-      try {
-        messageData.expires_at = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
-      } catch (err) {
-        console.warn('expires_at column not found, skipping')
-      }
-
-      if (selectedChat === 'group-chat') {
-        // Group message - use 'staff' as receiver_role to satisfy database constraints
-        messageData.receiver_id = 'group'
-        messageData.receiver_role = 'staff' // Use 'staff' instead of 'group' to satisfy constraints
-        // Only add chat_type if column exists
-        try {
-          messageData.chat_type = 'group'
-        } catch (err) {
-          console.warn('chat_type column not found, sending without chat_type')
-        }
-      } else {
-        // Individual message
-        messageData.receiver_id = selectedChat
-        const selectedUser = chatUsers.find(user => user.user_id === selectedChat)
-        messageData.receiver_role = selectedUser?.user_role || 'staff'
-        // Only add chat_type if column exists
-        try {
-          messageData.chat_type = 'individual'
-        } catch (err) {
-          console.warn('chat_type column not found, sending without chat_type')
-        }
-      }
-      
-      console.log('Sending message data:', messageData)
-      
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .insert(messageData)
-        .select()
-        .single()
-
-      if (error) {
-        console.error('Insert error:', error)
-        console.error('Error details:', JSON.stringify(error, null, 2))
-        throw error
-      }
-
-      console.log('Message sent successfully:', data)
-
-      // Update delivered status
-      setTimeout(async () => {
-        try {
-          await supabase
-            .from('chat_messages')
-            .update({ 
-              delivered: true, 
-              delivered_at: new Date().toISOString() 
-            })
-            .eq('id', data.id)
-        } catch (updateError) {
-          console.warn('Error updating delivered status:', updateError)
-        }
-      }, 1000)
-
+        created_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      })
     } catch (error) {
       console.error('Error sending message:', error)
-      console.error('Full error details:', JSON.stringify(error, null, 2))
       toast({
         title: "Failed to send message",
         description: "Please check your connection and try again",

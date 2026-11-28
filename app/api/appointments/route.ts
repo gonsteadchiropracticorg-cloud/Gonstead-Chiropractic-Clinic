@@ -363,7 +363,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const date = searchParams.get('date')
     
-    // Get all appointments (Supabase + mock)
+    // Get all appointments (Firestore + mock)
     const allAppointments = await getAllAppointments()
     
     // If date is provided, return available slots for that date

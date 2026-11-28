@@ -47,7 +47,19 @@ import {
   MapPin,
   ExternalLink
 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import {
+  clearAllStaffChatMessagesFirestore,
+  createStaffChatMessageFirestore,
+  getAllStaffChatMessagesFirestore,
+  getAllUserStatusesFirestore,
+  markMessagesReadFirestore,
+  subscribeAllUserStatusesFirestore,
+  subscribeStaffChatMessagesFirestore,
+  updateStaffChatMessageFirestore,
+  upsertUserStatusFirestore,
+} from '@/lib/firebase-chat-db'
+import { doc, getDoc } from 'firebase/firestore'
+import { db } from '@/lib/firebase'
 import { useToast } from '@/hooks/use-toast'
 import { applyMobileStyles } from './MobileChatStyles'
 import ChatNotificationBadge from './ChatNotificationBadge'
@@ -224,23 +236,18 @@ export default function PerfectWhatsAppChat({
   // Mark all messages as read when chat is opened
   const markAllMessagesAsRead = useCallback(async () => {
     try {
-      await supabase
-        .from('chat_messages')
-        .update({ 
-          read: true, 
-          read_at: new Date().toISOString() 
-        })
-        .eq('read', false)
-        .neq('sender_id', currentUserId)
+      const unreadIds = messages.filter(m => !m.read && m.sender_id !== currentUserId).map(m => m.id)
+      if (unreadIds.length > 0) {
+        await markMessagesReadFirestore(unreadIds)
+      }
 
-      // Update local messages to reflect read status
-      setMessages(prev => prev.map(msg => 
+      setMessages(prev => prev.map(msg =>
         msg.sender_id !== currentUserId ? { ...msg, read: true, read_at: new Date().toISOString() } : msg
       ))
     } catch (error) {
       console.error('Error marking messages as read:', error)
     }
-  }, [currentUserId])
+  }, [currentUserId, messages])
 
   // Mark messages as read when chat opens
   useEffect(() => {
@@ -296,25 +303,19 @@ export default function PerfectWhatsAppChat({
   const latestLocationRef = useRef<GeoLocationSnapshot | null>(null)
 
   const upsertUserStatus = useCallback(async (payload: Record<string, unknown>) => {
-    const basePayload = {
+    await upsertUserStatusFirestore({
       user_id: currentUserId,
       user_name: currentUserName,
       user_role: currentUserRole,
-      is_online: payload.is_online,
-      last_seen: payload.last_seen,
-      updated_at: payload.updated_at
-    }
-
-    const { error } = await supabase
-      .from('user_status')
-      .upsert(payload)
-
-    // Keep presence updates working even before location migration is applied.
-    if (error) {
-      await supabase
-        .from('user_status')
-        .upsert(basePayload)
-    }
+      is_online: Boolean(payload.is_online),
+      last_seen: String(payload.last_seen || new Date().toISOString()),
+      updated_at: String(payload.updated_at || new Date().toISOString()),
+      latitude: (payload.latitude as number | null) ?? null,
+      longitude: (payload.longitude as number | null) ?? null,
+      location_accuracy_meters: (payload.location_accuracy_meters as number | null) ?? null,
+      location_updated_at: (payload.location_updated_at as string | null) ?? null,
+      share_location: (payload.share_location as boolean | null) ?? null,
+    })
   }, [currentUserId, currentUserName, currentUserRole])
 
   const updatePresence = useCallback(async (online = true, locationOverride?: GeoLocationSnapshot | null) => {
@@ -343,15 +344,7 @@ export default function PerfectWhatsAppChat({
 
   const loadPresence = useCallback(async () => {
     try {
-      const { data, error } = await supabase
-        .from('user_status')
-        .select('user_id,user_name,user_role,is_online,last_seen,latitude,longitude,location_accuracy_meters,location_updated_at,share_location')
-
-      if (error) {
-        throw error
-      }
-
-      const rows = (data || []) as Array<any>
+      const rows = await getAllUserStatusesFirestore()
       const online = rows.filter(user => user.is_online).map(user => user.user_name)
       setOnlineUsers(online)
 
@@ -360,32 +353,8 @@ export default function PerfectWhatsAppChat({
         .sort((a, b) => String(a.user_name).localeCompare(String(b.user_name)))
 
       setStaffPresence(staffRows)
-    } catch (extendedError) {
-      // Fallback if location columns are not available yet.
-      try {
-        const { data, error } = await supabase
-          .from('user_status')
-          .select('user_id,user_name,user_role,is_online,last_seen')
-
-        if (error) {
-          throw error
-        }
-
-        const rows = (data || []) as Array<any>
-        const online = rows.filter(user => user.is_online).map(user => user.user_name)
-        setOnlineUsers(online)
-
-        const staffRows = rows
-          .filter(user => user.user_role === 'staff')
-          .sort((a, b) => String(a.user_name).localeCompare(String(b.user_name)))
-
-        setStaffPresence(staffRows)
-      } catch (baseError) {
-        const msg = (baseError as any)?.message || ""
-        if (msg) {
-          console.warn('Presence load note:', msg)
-        }
-      }
+    } catch (err: any) {
+      console.warn('Presence load note:', err?.message || err)
     }
   }, [])
 
@@ -491,27 +460,21 @@ export default function PerfectWhatsAppChat({
     }
   }, [currentUserId, currentUserRole, updatePresence])
 
-  // Realtime presence updates for member count + admin live-location panel.
+  // Realtime Firebase presence updates for member count + admin live-location panel.
   useEffect(() => {
-    const channel = supabase
-      .channel(`chat_user_status_${currentUserRole}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'user_status'
-        },
-        () => {
-          loadPresence()
-        }
-      )
-      .subscribe()
+    const unsubscribe = subscribeAllUserStatusesFirestore((rows) => {
+      const online = rows.filter(user => user.is_online).map(user => user.user_name)
+      setOnlineUsers(online)
+      const staffRows = rows
+        .filter(user => user.user_role === 'staff')
+        .sort((a, b) => String(a.user_name).localeCompare(String(b.user_name)))
+      setStaffPresence(staffRows)
+    })
 
     return () => {
-      supabase.removeChannel(channel)
+      unsubscribe()
     }
-  }, [currentUserRole, loadPresence])
+  }, [currentUserRole])
 
   // Refined antique-style colors with better coordination
   const colors = {
@@ -602,21 +565,12 @@ export default function PerfectWhatsAppChat({
   // Load messages from database
   const loadMessagesFromDB = useCallback(async () => {
     try {
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .select('*')
-        .eq('is_deleted', false)
-        .order('created_at', { ascending: true })
-
-      if (error) throw error
-
-      if (data) {
-        setMessages(data)
-        saveToLocalStorage(data)
-      }
+      const data = await getAllStaffChatMessagesFirestore()
+      const active = data.filter((m) => !m.is_deleted) as unknown as ChatMessage[]
+      setMessages(active)
+      saveToLocalStorage(active)
     } catch (error: any) {
-      const msg = error?.message || ""
-      if (msg) console.warn('Note loading messages from DB:', msg)
+      console.warn('Note loading messages from Firestore:', error?.message || error)
       loadFromLocalStorage()
     }
   }, [loadFromLocalStorage, saveToLocalStorage])
@@ -624,27 +578,22 @@ export default function PerfectWhatsAppChat({
   // Load group settings
   const loadSettings = useCallback(async () => {
     try {
-      const { data, error } = await supabase
-        .from('group_chat_settings')
-        .select('*')
-
-      if (error) throw error
-
-      if (data) {
-        const settingsObj: any = {}
-        data.forEach(setting => {
-          if (setting.setting_key === 'allow_staff_messages' || setting.setting_key === 'auto_clear_enabled') {
-            settingsObj[setting.setting_key] = setting.setting_value === 'true'
-          } else if (setting.setting_key === 'message_retention_days') {
-            settingsObj[setting.setting_key] = parseInt(setting.setting_value) || 30
-          } else {
-            settingsObj[setting.setting_key] = setting.setting_value
-          }
-        })
-        setSettings(settingsObj)
+      if (db) {
+        const snap = await getDoc(doc(db, 'clinic_settings', 'group_chat_settings'))
+        if (snap.exists()) {
+          setSettings(snap.data() as GroupSettings)
+          return
+        }
       }
-    } catch (error) {
-      // Quiet fallback when Supabase is disconnected/removed
+      setSettings({
+        group_name: 'Medical Team Communication',
+        allow_staff_messages: true,
+        message_retention_days: 30,
+        auto_clear_enabled: false,
+        last_cleared_by: 'none',
+        last_cleared_at: 'never'
+      })
+    } catch {
       setSettings({
         group_name: 'Medical Team Communication',
         allow_staff_messages: true,
@@ -673,12 +622,12 @@ export default function PerfectWhatsAppChat({
     setNewMessage('')
     setIsLoading(true)
 
-    const messageObj: Partial<ChatMessage> = {
+    const messageObj = {
       sender_id: currentUserId,
       sender_name: currentUserName,
       sender_role: currentUserRole,
       message: messageText,
-      message_type: 'text',
+      message_type: 'text' as const,
       read: false,
       delivered: true,
       delivered_at: new Date().toISOString(),
@@ -686,35 +635,24 @@ export default function PerfectWhatsAppChat({
     }
 
     try {
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .insert(messageObj)
-        .select()
-        .single()
-
-      if (error) throw error
-
-      if (data) {
-        setMessages(prev => [...prev, data])
-        saveToLocalStorage([...messages, data])
-        
-        // Update message status (WhatsApp-style)
-        updateMessageStatus(data.id)
-        
-        // Auto-scroll to new message
-        setTimeout(() => scrollToBottom(true), 100)
-      }
+      const created = await createStaffChatMessageFirestore(messageObj)
+      const data = created as unknown as ChatMessage
+      setMessages(prev => (prev.some(m => m.id === data.id) ? prev : [...prev, data]))
+      saveToLocalStorage([...messages, data])
+      updateMessageStatus(data.id)
+      setTimeout(() => scrollToBottom(true), 100)
     } catch (error) {
       console.error('Error sending message:', error)
-      
+
       const localMessage: ChatMessage = {
         ...messageObj as ChatMessage,
-        id: `local_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
+        id: `local_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+        edited: false,
       }
-      
+
       setMessages(prev => [...prev, localMessage])
       saveToLocalStorage([...messages, localMessage])
-      
+
       toast({
         title: "Message Saved Locally",
         description: "Will sync when connection is restored",
@@ -737,20 +675,14 @@ export default function PerfectWhatsAppChat({
     }
 
     try {
-      const { error } = await supabase.rpc('delete_message', {
-        message_id: messageId,
-        admin_id: currentUserId
+      await updateStaffChatMessageFirestore(messageId, {
+        is_deleted: true,
+        deleted_by: currentUserId,
+        deleted_at: new Date().toISOString(),
       })
 
-      if (error) throw error
-
-      setMessages(prev => prev.map(msg => 
-        msg.id === messageId 
-          ? { ...msg, is_deleted: true, deleted_by: currentUserId, deleted_at: new Date().toISOString() }
-          : msg
-      ))
-      
       const updatedMessages = messages.filter(msg => msg.id !== messageId)
+      setMessages(updatedMessages)
       saveToLocalStorage(updatedMessages)
 
       toast({
@@ -783,12 +715,7 @@ export default function PerfectWhatsAppChat({
     }
 
     try {
-      const { error } = await supabase.rpc('clear_all_messages', {
-        admin_id: currentUserId
-      })
-
-      if (error) throw error
-
+      await clearAllStaffChatMessagesFirestore()
       setMessages([])
       saveToLocalStorage([])
 
@@ -804,63 +731,20 @@ export default function PerfectWhatsAppChat({
         variant: "destructive"
       })
     }
-  }, [currentUserRole, currentUserId, saveToLocalStorage, toast])
+  }, [currentUserRole, saveToLocalStorage, toast])
 
-  // Real-time subscription
+  // Real-time Firestore subscription
   useEffect(() => {
     if (!isOpen) return
 
-    const channel = supabase
-      .channel('perfect_whatsapp_chat')
-      .on('postgres_changes', 
-        { 
-          event: 'INSERT', 
-          schema: 'public', 
-          table: 'chat_messages',
-          filter: `is_deleted=eq.false`
-        }, 
-        (payload) => {
-          const newMessage = payload.new as ChatMessage
-          setMessages(prev => {
-            const updated = [...prev, newMessage]
-            saveToLocalStorage(updated)
-            return updated
-          })
-          
-          // Auto-scroll to new message
-          setTimeout(() => scrollToBottom(false), 100)
-        }
-      )
-      .on('postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'chat_messages'
-        },
-        (payload) => {
-          const updatedMessage = payload.new as ChatMessage
-          
-          if (updatedMessage.is_deleted) {
-            setMessages(prev => {
-              const filtered = prev.filter(msg => msg.id !== updatedMessage.id)
-              saveToLocalStorage(filtered)
-              return filtered
-            })
-          } else {
-            setMessages(prev => {
-              const updated = prev.map(msg => 
-                msg.id === updatedMessage.id ? updatedMessage : msg
-              )
-              saveToLocalStorage(updated)
-              return updated
-            })
-          }
-        }
-      )
-      .subscribe()
+    const unsubscribe = subscribeStaffChatMessagesFirestore((allMsgs) => {
+      const active = allMsgs.filter((m) => !m.is_deleted) as unknown as ChatMessage[]
+      setMessages(active)
+      saveToLocalStorage(active)
+    })
 
     return () => {
-      supabase.removeChannel(channel)
+      unsubscribe()
     }
   }, [isOpen, saveToLocalStorage])
 
@@ -878,9 +762,7 @@ export default function PerfectWhatsAppChat({
     if (messagesContainerRef.current) {
       const container = messagesContainerRef.current
       const isAtBottom = container.scrollHeight - container.scrollTop <= container.clientHeight + 100
-      
-      // Always scroll for own messages or when forced
-      // For others' messages, only scroll if user is already at bottom
+
       if (force || isAtBottom) {
         setTimeout(() => {
           container.scrollTo({
@@ -892,60 +774,28 @@ export default function PerfectWhatsAppChat({
     }
   }, [])
 
-  // WhatsApp-style message status simulation with proper read tracking
+  // WhatsApp-style message status update in Firestore
   const updateMessageStatus = useCallback(async (messageId: string) => {
-    // Simulate delivery after 1 second
     setTimeout(async () => {
       try {
-        await supabase
-          .from('chat_messages')
-          .update({ 
-            delivered: true, 
-            delivered_at: new Date().toISOString() 
-          })
-          .eq('id', messageId)
-      } catch (error) {
-        console.log('Failed to update delivery status')
-      }
+        await updateStaffChatMessageFirestore(messageId, {
+          delivered: true,
+          delivered_at: new Date().toISOString()
+        })
+      } catch {}
     }, 1000)
-
-    // Mark other users' messages as read when viewed
-    setTimeout(async () => {
-      try {
-        await supabase
-          .from('chat_messages')
-          .update({ 
-            read: true, 
-            read_at: new Date().toISOString() 
-          })
-          .eq('id', messageId)
-          .neq('sender_id', currentUserId)
-      } catch (error) {
-        console.log('Failed to update read status')
-      }
-    }, 3000)
-  }, [currentUserId])
+  }, [])
 
   // Mark messages as read when chat is open
   useEffect(() => {
     if (isOpen && messages.length > 0) {
-      const unreadMessages = messages.filter(
-        msg => !msg.read && msg.sender_id !== currentUserId
-      )
-      
-      unreadMessages.forEach(async (message) => {
-        try {
-          await supabase
-            .from('chat_messages')
-            .update({ 
-              read: true, 
-              read_at: new Date().toISOString() 
-            })
-            .eq('id', message.id)
-        } catch (error) {
-          console.log('Failed to mark message as read')
-        }
-      })
+      const unreadIds = messages
+        .filter(msg => !msg.read && msg.sender_id !== currentUserId)
+        .map(msg => msg.id)
+
+      if (unreadIds.length > 0) {
+        markMessagesReadFirestore(unreadIds).catch(() => {})
+      }
     }
   }, [isOpen, messages, currentUserId])
 

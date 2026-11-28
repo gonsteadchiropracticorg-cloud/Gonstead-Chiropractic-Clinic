@@ -207,11 +207,10 @@ class OfflineStorageManager {
   }
 
   private async processSyncItem(item: SyncQueueItem): Promise<void> {
-    // This would integrate with your Supabase API
+    // Integrates with Firebase Firestore via data-service
     switch (item.table) {
       case 'patients':
         if (item.action === 'create') {
-          // Call your createPatient API
           await this.syncPatientToServer(item.data, 'create')
         } else if (item.action === 'update') {
           await this.syncPatientToServer(item.data, 'update')
@@ -221,27 +220,25 @@ class OfflineStorageManager {
         break
       
       case 'appointments':
-        // Similar logic for appointments
         break
       
       case 'prescriptions':
-        // Similar logic for prescriptions
         break
     }
   }
 
   private async syncPatientToServer(data: any, action: string): Promise<void> {
-    // Simulate API call - replace with actual Supabase integration
-    return new Promise((resolve, reject) => {
-      setTimeout(() => {
-        if (navigator.onLine) {
-          console.log(`Syncing patient ${action}:`, data.name)
-          resolve()
-        } else {
-          reject(new Error('No internet connection'))
-        }
-      }, 1000)
-    })
+    const { createPatient, updatePatient, deletePatient } = await import('./data-service')
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error('No internet connection')
+    }
+    if (action === 'create') {
+      await createPatient(data)
+    } else if (action === 'update' && data?.id) {
+      await updatePatient(data.id, data)
+    } else if (action === 'delete' && data?.id) {
+      await deletePatient(data.id)
+    }
   }
 
   // Patient-specific methods

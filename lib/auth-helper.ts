@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { supabase } from './supabase'
+import { firebaseConfig } from './firebase'
 
 /**
  * Authentication Helper for API Routes
@@ -48,23 +48,48 @@ export async function verifyAuth(request: NextRequest): Promise<AuthResult> {
       }
     }
 
-    // Verify token with Supabase
-    const { data: { user }, error } = await supabase.auth.getUser(token)
+    // Verify Firebase ID token via Identity Toolkit accounts:lookup endpoint
+    const lookupRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: token }),
+      }
+    )
 
-    if (error || !user) {
+    if (!lookupRes.ok) {
       return {
         authenticated: false,
-        error: error?.message || 'Invalid authentication token'
+        error: 'Invalid or expired Firebase authentication token'
       }
+    }
+
+    const payload = await lookupRes.json()
+    const user = Array.isArray(payload?.users) ? payload.users[0] : null
+
+    if (!user || user.disabled) {
+      return {
+        authenticated: false,
+        error: user?.disabled ? 'User account is disabled' : 'Invalid authentication token'
+      }
+    }
+
+    let role = 'admin'
+    if (typeof user.customAttributes === 'string') {
+      try {
+        const claims = JSON.parse(user.customAttributes)
+        if (typeof claims?.role === 'string') role = claims.role
+      } catch {}
     }
 
     return {
       authenticated: true,
       user: {
-        id: user.id,
+        id: user.localId,
         email: user.email,
-        role: user.user_metadata?.role,
-        emailVerified: !!user.email_confirmed_at,
+        role,
+        emailVerified: Boolean(user.emailVerified),
       }
     }
   } catch (error: any) {

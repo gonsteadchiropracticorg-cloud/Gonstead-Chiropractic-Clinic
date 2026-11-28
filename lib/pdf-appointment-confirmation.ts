@@ -5,7 +5,7 @@
 
 import jsPDF from 'jspdf'
 import QRCode from 'qrcode'
-import { type Patient } from './supabase'
+import { type Patient } from './firebase-db'
 
 interface AppointmentConfirmationData {
   patient: Patient

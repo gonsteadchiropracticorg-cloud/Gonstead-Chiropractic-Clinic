@@ -255,7 +255,7 @@ export default function WhatsAppMediaRecorder({
         })
       }, 200)
       
-      // Create file URL (in production, upload to Supabase Storage)
+      // Create file preview URL (Firebase Storage upload handled on send)
       const fileUrl = URL.createObjectURL(selectedFile)
       
       // Wait for "upload" to complete

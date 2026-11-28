@@ -1,11 +1,10 @@
-// Sync Manager - Keeps local IndexedDB and Supabase cloud in sync
+// Sync Manager - Keeps local IndexedDB and Firebase Firestore in sync
 // Handles realtime updates, offline queue, and conflict resolution
 
 import { useState, useEffect } from 'react'
-import { supabase, createPatient } from './supabase'
+import { createPatient } from './data-service'
 import { localDB } from './local-db'
 import { offlineStorage } from './offline-storage'
-import type { RealtimeChannel } from '@supabase/supabase-js'
 
 interface SyncResult {
   success: number
@@ -167,7 +166,7 @@ class SyncManager {
     try {
       console.log('Syncing patient to server:', patient.name)
       
-      // Create patient in Supabase
+      // Sync patient to Firestore via data-service
       const { offline_created, synced, ...patientData } = patient
       const result = await createPatient(patientData)
       

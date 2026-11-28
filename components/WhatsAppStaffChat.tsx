@@ -8,7 +8,14 @@ import { Badge } from '@/components/ui/badge'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { MessageCircle, X, Send, Check, CheckCheck, MapPin, MapPinOff } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import {
+  createStaffChatMessageFirestore,
+  getAllStaffChatMessagesFirestore,
+  getAllUserStatusesFirestore,
+  markMessagesReadFirestore,
+  subscribeStaffChatMessagesFirestore,
+  upsertUserStatusFirestore,
+} from '@/lib/firebase-chat-db'
 import { useToast } from '@/hooks/use-toast'
 
 interface WhatsAppStaffChatProps {
@@ -56,25 +63,19 @@ export default function WhatsAppStaffChat({ staffId, staffName, adminId = 'admin
   const { toast } = useToast()
 
   const upsertUserStatus = useCallback(async (payload: Record<string, unknown>) => {
-    const basePayload = {
+    await upsertUserStatusFirestore({
       user_id: staffId,
       user_name: staffName,
       user_role: 'staff',
-      is_online: payload.is_online,
-      last_seen: payload.last_seen,
-      updated_at: payload.updated_at
-    }
-
-    const { error } = await supabase
-      .from('user_status')
-      .upsert(payload)
-
-    // Keep chat online/offline status working even if location columns are not yet added.
-    if (error) {
-      await supabase
-        .from('user_status')
-        .upsert(basePayload)
-    }
+      is_online: Boolean(payload.is_online),
+      last_seen: String(payload.last_seen || new Date().toISOString()),
+      updated_at: String(payload.updated_at || new Date().toISOString()),
+      latitude: (payload.latitude as number | null) ?? null,
+      longitude: (payload.longitude as number | null) ?? null,
+      location_accuracy_meters: (payload.location_accuracy_meters as number | null) ?? null,
+      location_updated_at: (payload.location_updated_at as string | null) ?? null,
+      share_location: (payload.share_location as boolean | null) ?? null,
+    })
   }, [staffId, staffName])
 
   const updateOnlineStatus = useCallback(async (online = true) => {
@@ -187,13 +188,9 @@ export default function WhatsAppStaffChat({ staffId, staffName, adminId = 'admin
   useEffect(() => {
     const checkAdminStatus = async () => {
       try {
-        const { data } = await supabase
-          .from('user_status')
-          .select('is_online')
-          .eq('user_id', adminId)
-          .single()
-        
-        setIsOnline(data?.is_online || false)
+        const statuses = await getAllUserStatusesFirestore()
+        const admin = statuses.find((s) => s.user_id === adminId)
+        setIsOnline(Boolean(admin?.is_online))
       } catch (error) {
         console.error('Error checking admin status:', error)
       }
@@ -201,7 +198,7 @@ export default function WhatsAppStaffChat({ staffId, staffName, adminId = 'admin
 
     if (adminId) {
       checkAdminStatus()
-      const interval = setInterval(checkAdminStatus, 10000) // Check every 10 seconds
+      const interval = setInterval(checkAdminStatus, 10000)
       return () => clearInterval(interval)
     }
   }, [adminId])
@@ -210,33 +207,18 @@ export default function WhatsAppStaffChat({ staffId, staffName, adminId = 'admin
   const loadMessages = async () => {
     setIsLoading(true)
     try {
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .select('*')
-        .order('created_at', { ascending: true })
-
-      if (error) throw error
-
-      const filteredMessages = data?.filter(msg => 
-        (msg.sender_id === staffId && msg.receiver_id === adminId) ||
-        (msg.sender_id === adminId && msg.receiver_id === staffId)
-      ) || []
+      const data = await getAllStaffChatMessagesFirestore()
+      const filteredMessages = data.filter(
+        (msg) =>
+          (msg.sender_id === staffId && msg.receiver_id === adminId) ||
+          (msg.sender_id === adminId && msg.receiver_id === staffId),
+      ) as unknown as ChatMessage[]
 
       setMessages(filteredMessages)
-      
-      // Mark admin messages as read
-      const adminMessages = filteredMessages.filter(msg => 
-        msg.sender_id === adminId && !msg.read
-      )
-      
+
+      const adminMessages = filteredMessages.filter((msg) => msg.sender_id === adminId && !msg.read)
       if (adminMessages.length > 0) {
-        await supabase
-          .from('chat_messages')
-          .update({ 
-            read: true, 
-            read_at: new Date().toISOString() 
-          })
-          .in('id', adminMessages.map(msg => msg.id))
+        await markMessagesReadFirestore(adminMessages.map((msg) => msg.id))
       }
     } catch (error) {
       console.error('Error loading messages:', error)
@@ -256,57 +238,30 @@ export default function WhatsAppStaffChat({ staffId, staffName, adminId = 'admin
       loadMessages()
       setupRealtimeSubscription()
     }
-    
+
     return () => {
-      if (subscriptionRef.current) {
-        supabase.removeChannel(subscriptionRef.current)
+      if (typeof subscriptionRef.current === 'function') {
+        subscriptionRef.current()
+        subscriptionRef.current = null
       }
     }
   }, [isOpen, staffId])
 
   const setupRealtimeSubscription = () => {
-    if (subscriptionRef.current) {
-      supabase.removeChannel(subscriptionRef.current)
+    if (typeof subscriptionRef.current === 'function') {
+      subscriptionRef.current()
     }
 
-    const channel = supabase
-      .channel('chat_messages')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'chat_messages'
-        },
-        (payload) => {
-          if (payload.eventType === 'INSERT') {
-            const newMessage = payload.new as ChatMessage
-            
-            if ((newMessage.sender_id === staffId && newMessage.receiver_id === adminId) ||
-                (newMessage.sender_id === adminId && newMessage.receiver_id === staffId)) {
-              
-              setMessages(prev => [...prev, newMessage])
-              
-              if (newMessage.sender_role === 'admin' && !isOpen) {
-                setUnreadCount(prev => prev + 1)
-                toast({
-                  title: "New message from Admin",
-                  description: newMessage.message.substring(0, 50) + (newMessage.message.length > 50 ? "..." : ""),
-                  duration: 3000
-                })
-              }
-            }
-          } else if (payload.eventType === 'UPDATE') {
-            const updatedMessage = payload.new as ChatMessage
-            setMessages(prev => prev.map(msg => 
-              msg.id === updatedMessage.id ? updatedMessage : msg
-            ))
-          }
-        }
-      )
-      .subscribe()
+    const unsubscribe = subscribeStaffChatMessagesFirestore((allMsgs) => {
+      const filtered = allMsgs.filter(
+        (m) =>
+          (m.sender_id === staffId && m.receiver_id === adminId) ||
+          (m.sender_id === adminId && m.receiver_id === staffId),
+      ) as unknown as ChatMessage[]
+      setMessages(filtered)
+    })
 
-    subscriptionRef.current = channel
+    subscriptionRef.current = unsubscribe
   }
 
   // Auto-scroll to bottom
@@ -323,34 +278,18 @@ export default function WhatsAppStaffChat({ staffId, staffName, adminId = 'admin
     setIsLoading(true)
 
     try {
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .insert({
-          sender_id: staffId,
-          sender_name: staffName,
-          sender_role: 'staff',
-          receiver_id: adminId,
-          receiver_role: 'admin',
-          message: messageText,
-          delivered: true,
-          delivered_at: new Date().toISOString()
-        })
-        .select()
-        .single()
-
-      if (error) throw error
-
-      // Update delivered status for admin messages
-      setTimeout(async () => {
-        await supabase
-          .from('chat_messages')
-          .update({ 
-            delivered: true, 
-            delivered_at: new Date().toISOString() 
-          })
-          .eq('id', data.id)
-      }, 1000)
-
+      await createStaffChatMessageFirestore({
+        sender_id: staffId,
+        sender_name: staffName,
+        sender_role: 'staff',
+        receiver_id: adminId,
+        receiver_role: 'admin',
+        message: messageText,
+        read: false,
+        delivered: true,
+        delivered_at: new Date().toISOString(),
+        created_at: new Date().toISOString(),
+      })
     } catch (error) {
       console.error('Error sending message:', error)
       toast({

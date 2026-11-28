@@ -328,7 +328,7 @@ export function EnhancedAppointmentBooking() {
         }
       }
 
-      // Create patient record in Supabase / Firestore
+      // Create patient record in Firebase Firestore
       const patientData = {
         name: formData.name,
         phone: formData.phone,

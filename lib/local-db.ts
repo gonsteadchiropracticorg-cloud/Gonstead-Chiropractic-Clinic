@@ -1,5 +1,5 @@
 // IndexedDB wrapper for local patient data caching
-// Provides offline support and faster reads while syncing with Supabase
+// Provides offline support and faster reads while syncing with Firebase Firestore
 
 const DB_NAME = 'GonsteadClinicDB'
 const DB_VERSION = 1

@@ -9,6 +9,17 @@ import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Badge } from "@/components/ui/badge"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -98,6 +109,29 @@ import {
   generateFollowUpMessage,
 } from "@/lib/appointment-utils"
 import { generateAppointmentConfirmationPDF } from "@/lib/pdf-appointment-confirmation"
+
+function formatLocalDateKey(date: Date): string {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function parseLocalDateKey(value: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return null
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0)
+}
+
+function toDateTimeLocalValue(value?: string | null): string {
+  if (!value) return ""
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return value
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ""
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${formatLocalDateKey(d)}T${hh}:${mm}`
+}
 
 export default function AdminDashboard() {
   const [patients, setPatients] = useState<Patient[]>(() => {
@@ -242,7 +276,7 @@ export default function AdminDashboard() {
   ]
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const [isDatePickerOpen, setIsDatePickerOpen] = useState(false)
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0])
+  const [selectedDate, setSelectedDate] = useState(() => formatLocalDateKey(new Date()))
   const [selectedDateAppointments, setSelectedDateAppointments] = useState<Patient[]>([])
   const [expandedActions, setExpandedActions] = useState<Set<string>>(new Set())
   const [selectedPatientHistory, setSelectedPatientHistory] = useState<Patient | null>(null)
@@ -258,6 +292,16 @@ export default function AdminDashboard() {
   // Book Next Appointment Dialog State
   const [isBookNextAppointmentOpen, setIsBookNextAppointmentOpen] = useState(false)
   const [patientForNextAppointment, setPatientForNextAppointment] = useState<Patient | null>(null)
+
+  // Delete Confirmation, Set Total Sessions, and Action Loading States
+  const [patientToDelete, setPatientToDelete] = useState<Patient | null>(null)
+  const [isDeletingPatient, setIsDeletingPatient] = useState(false)
+  const [sessionEditPatient, setSessionEditPatient] = useState<Patient | null>(null)
+  const [sessionTotalInput, setSessionTotalInput] = useState<string>("8")
+  const [isSavingSessionTotal, setIsSavingSessionTotal] = useState(false)
+  const [updatingSessionIds, setUpdatingSessionIds] = useState<Set<string>>(new Set())
+  const [isAddingPatient, setIsAddingPatient] = useState(false)
+  const [isUpdatingPatient, setIsUpdatingPatient] = useState(false)
 
   // Cancellation Confirmation Dialog State
   const [isCancelConfirmDialogOpen, setIsCancelConfirmDialogOpen] = useState(false)
@@ -378,7 +422,7 @@ export default function AdminDashboard() {
     // Process pending sync queue on load (offline-first sync)
     const processPendingSyncs = async () => {
       try {
-        const { processSyncQueue } = await import('@/lib/supabase')
+        const { processSyncQueue } = await import('@/lib/data-service')
         await processSyncQueue()
       } catch (error) {
         console.error('Failed to process sync queue:', error)
@@ -462,20 +506,8 @@ export default function AdminDashboard() {
 
   const checkAuthAndLoadData = async () => {
     try {
-      console.log("Dashboard: Checking authentication...")
+      console.log("Dashboard: Checking Firebase authentication...")
 
-      // Check localStorage first to prevent loops
-      const isAuthenticated = localStorage.getItem("admin_authenticated")
-      const storedEmail = localStorage.getItem("admin_email")
-
-      if (isAuthenticated === "true" && storedEmail) {
-        console.log("Dashboard: Found localStorage auth, proceeding...")
-        setAuthChecked(true)
-        await loadPatients()
-        return
-      }
-
-      // If no localStorage, check Supabase auth
       const { user, error } = await getCurrentUser()
 
       if (error) {
@@ -484,7 +516,7 @@ export default function AdminDashboard() {
       }
 
       if (!user) {
-        console.log("Dashboard: No user found, redirecting to auth")
+        console.log("Dashboard: No authenticated Firebase user found, redirecting to auth")
         router.replace("/admin/auth")
         return
       }
@@ -496,10 +528,6 @@ export default function AdminDashboard() {
         ...user,
         name: user.name || 'Dr. Bashir Khan'
       })
-
-      // Store auth in localStorage to prevent future loops
-      localStorage.setItem("admin_authenticated", "true")
-      localStorage.setItem("admin_email", user.email || "")
 
       setAuthChecked(true)
       await loadPatients()
@@ -622,12 +650,17 @@ export default function AdminDashboard() {
   }
 
   const handleDeletePatient = async (patientId: string) => {
+    setIsDeletingPatient(true)
     try {
       const before = patients.find(p => p.id === patientId) || null
       await deletePatient(patientId)
+      if (selectedPatientDetail?.id === patientId) {
+        setSelectedPatientDetail(null)
+      }
       // Audit: delete
       try { await addAuditLog({ action: 'delete', entity_type: 'patient', entity_id: patientId, actor_email: localStorage.getItem('admin_email') || undefined, source: 'admin_dashboard', reversible: true, meta: { before } }) } catch { }
       await loadPatients()
+      setPatientToDelete(null)
       toast({
         title: "Patient Deleted",
         description: "Patient record has been permanently removed",
@@ -639,6 +672,105 @@ export default function AdminDashboard() {
         description: "Failed to delete patient",
         variant: "destructive",
       })
+    } finally {
+      setIsDeletingPatient(false)
+    }
+  }
+
+  const handleStepSessionCount = async (patient: Patient, delta: -1 | 1) => {
+    if (patient.status === "cancelled") {
+      toast({ title: "Cannot modify sessions", description: "Restore this cancelled patient first." })
+      return
+    }
+    if (updatingSessionIds.has(patient.id)) return
+
+    setUpdatingSessionIds(prev => new Set([...prev, patient.id]))
+    try {
+      const total = patient.total_sessions || 8
+      const current = patient.sessions_completed || 0
+      const nextCount = delta > 0 ? Math.min(total, current + 1) : Math.max(0, current - 1)
+      const nextStatus: Patient["status"] =
+        nextCount >= total ? "completed" : nextCount <= 0 ? "pending" : "confirmed"
+
+      const updates: Partial<Patient> = {
+        sessions_completed: nextCount,
+        status: nextStatus,
+        ...(delta > 0 ? { last_visit: new Date().toISOString() } : {}),
+      }
+
+      await updatePatient(patient.id, updates)
+      await loadPatients()
+      toast({
+        title: delta > 0 ? "Session Recorded" : "Session Updated",
+        description: `${patient.name}: ${nextCount}/${total} sessions (${nextStatus.toUpperCase()})`,
+      })
+    } catch (error) {
+      console.error("Error updating session count:", error)
+      toast({
+        title: "Error",
+        description: "Failed to update session count",
+        variant: "destructive",
+      })
+    } finally {
+      setUpdatingSessionIds(prev => {
+        const next = new Set(prev)
+        next.delete(patient.id)
+        return next
+      })
+    }
+  }
+
+  const openSetTotalSessionsDialog = (patient: Patient) => {
+    if (patient.status === "cancelled") {
+      toast({ title: "Cannot modify sessions", description: "Restore this cancelled patient first." })
+      return
+    }
+    setSessionEditPatient(patient)
+    setSessionTotalInput(String(patient.total_sessions || 8))
+  }
+
+  const handleSaveTotalSessions = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault()
+    if (!sessionEditPatient || isSavingSessionTotal) return
+
+    const parsedTotal = Number.parseInt(sessionTotalInput.trim(), 10)
+    if (!Number.isFinite(parsedTotal) || parsedTotal < 1 || parsedTotal > 100) {
+      toast({
+        title: "Invalid Total Sessions",
+        description: "Please enter a valid number between 1 and 100.",
+        variant: "destructive",
+      })
+      return
+    }
+
+    setIsSavingSessionTotal(true)
+    try {
+      const completed = sessionEditPatient.sessions_completed || 0
+      const finalCompleted = Math.min(completed, parsedTotal)
+      const newStatus: Patient["status"] =
+        finalCompleted >= parsedTotal ? "completed" : finalCompleted <= 0 ? "pending" : "confirmed"
+
+      await updatePatient(sessionEditPatient.id, {
+        total_sessions: parsedTotal,
+        sessions_completed: finalCompleted,
+        status: newStatus,
+      })
+      await loadPatients()
+      const patientName = sessionEditPatient.name
+      setSessionEditPatient(null)
+      toast({
+        title: "Sessions Updated",
+        description: `${patientName}: ${finalCompleted}/${parsedTotal} sessions (${newStatus.toUpperCase()})`,
+      })
+    } catch (error) {
+      console.error("Error saving total sessions:", error)
+      toast({
+        title: "Error",
+        description: "Failed to update total sessions",
+        variant: "destructive",
+      })
+    } finally {
+      setIsSavingSessionTotal(false)
     }
   }
 
@@ -703,7 +835,7 @@ export default function AdminDashboard() {
         last_visit: patient.last_visit,
       }
 
-      // Update in Supabase
+      // Update in Firestore
       await updatePatient(patientId, updateData)
 
       // Also update in localStorage if patient exists there
@@ -828,6 +960,8 @@ export default function AdminDashboard() {
 
   const handleAddPatient = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (isAddingPatient) return
+    setIsAddingPatient(true)
     try {
       if (isAdvancedMode && !newPatient.appointment_date) {
         toast({
@@ -858,7 +992,7 @@ export default function AdminDashboard() {
 
       console.log("[Mobile Debug] Starting patient creation...", { isMobile: window.innerWidth < 768 })
       const newPatientRecord = await createPatient(patientData)
-      console.log("[Mobile Debug] Patient created in Supabase:", newPatientRecord?.id)
+      console.log("[Mobile Debug] Patient created in Firestore:", newPatientRecord?.id)
 
       // Mark admin-created patients as viewed immediately (no red dot needed)
       if (newPatientRecord?.id) {
@@ -903,7 +1037,7 @@ export default function AdminDashboard() {
           // Continue execution - don't fail the entire operation
         }
 
-        // Always trigger event - medical history will fetch from Supabase if localStorage fails
+        // Always trigger event - medical history will fetch from Firestore if localStorage fails
         try {
           window.dispatchEvent(new CustomEvent('medicalRecordsUpdated', {
             detail: {
@@ -961,6 +1095,8 @@ export default function AdminDashboard() {
         description: `Failed to add patient. ${error instanceof Error ? error.message : 'Please check your connection and try again.'}`,
         variant: "destructive",
       })
+    } finally {
+      setIsAddingPatient(false)
     }
   }
 
@@ -2207,15 +2343,31 @@ export default function AdminDashboard() {
   }
 
   const handleEditPatient = (patient: Patient) => {
-    setEditingPatient(patient)
+    setEditingPatient({
+      ...patient,
+      appointment_date: toDateTimeLocalValue(patient.appointment_date),
+    })
     setIsEditPatientDialogOpen(true)
   }
 
   const handleUpdatePatient = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!editingPatient) return
+    if (!editingPatient || isUpdatingPatient) return
 
+    setIsUpdatingPatient(true)
     try {
+      if (editingPatient.status !== 'cancelled' && editingPatient.appointment_date) {
+        const conflict = checkAppointmentConflict(editingPatient.appointment_date, patients, editingPatient.id)
+        if (conflict.hasConflict) {
+          toast({
+            title: "⚠️ Booking Conflict Detected",
+            description: conflict.message,
+            variant: "destructive",
+          })
+          return
+        }
+      }
+
       // Auto-derive status from sessions before saving (unless explicitly cancelled)
       const total = editingPatient.total_sessions || 8
       const completed = editingPatient.sessions_completed || 0
@@ -2250,17 +2402,21 @@ export default function AdminDashboard() {
         description: "Failed to update patient information",
         variant: "destructive",
       })
+    } finally {
+      setIsUpdatingPatient(false)
     }
   }
 
-  // Helper function to get appointments for a specific date
+  // Helper function to get appointments for a specific date (local date aware)
   const getAppointmentsForDate = (date: string) => {
-    const targetDate = new Date(date).toDateString()
+    const parsed = parseLocalDateKey(date) || new Date(date)
+    const targetDate = parsed.toDateString()
     return patients.filter((p) => new Date(p.appointment_date).toDateString() === targetDate)
   }
 
   // Handle date selection from date picker for filtering
   const handleDatePickerSelection = (date: string) => {
+    if (!date) return
     setSelectedDate(date)
     const appointmentsForDate = getAppointmentsForDate(date)
     setSelectedDateAppointments(appointmentsForDate)
@@ -2270,7 +2426,8 @@ export default function AdminDashboard() {
     setFilterUrgency("all")
     setSearchTerm("")
 
-    const formattedDate = new Date(date).toLocaleDateString('en-US', {
+    const parsed = parseLocalDateKey(date) || new Date(date)
+    const formattedDate = parsed.toLocaleDateString('en-US', {
       weekday: 'long',
       year: 'numeric',
       month: 'long',
@@ -2285,19 +2442,22 @@ export default function AdminDashboard() {
 
   // Generate quick date options (Today, Tomorrow, etc.)
   const getQuickDateOptions = () => {
-    const today = new Date()
-    const tomorrow = new Date(today)
-    tomorrow.setDate(tomorrow.getDate() + 1)
-    const dayAfterTomorrow = new Date(today)
-    dayAfterTomorrow.setDate(dayAfterTomorrow.getDate() + 2)
-    const nextWeek = new Date(today)
-    nextWeek.setDate(nextWeek.getDate() + 7)
+    const now = new Date()
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
+    const dayAfterTomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2)
+    const nextWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7)
+
+    const todayKey = formatLocalDateKey(today)
+    const tomorrowKey = formatLocalDateKey(tomorrow)
+    const dayAfterKey = formatLocalDateKey(dayAfterTomorrow)
+    const nextWeekKey = formatLocalDateKey(nextWeek)
 
     return [
-      { label: "Today", date: today.toISOString().split('T')[0], count: getAppointmentsForDate(today.toISOString().split('T')[0]).length },
-      { label: "Tomorrow", date: tomorrow.toISOString().split('T')[0], count: getAppointmentsForDate(tomorrow.toISOString().split('T')[0]).length },
-      { label: "Day After Tomorrow", date: dayAfterTomorrow.toISOString().split('T')[0], count: getAppointmentsForDate(dayAfterTomorrow.toISOString().split('T')[0]).length },
-      { label: "Next Week", date: nextWeek.toISOString().split('T')[0], count: getAppointmentsForDate(nextWeek.toISOString().split('T')[0]).length },
+      { label: "Today", date: todayKey, count: getAppointmentsForDate(todayKey).length },
+      { label: "Tomorrow", date: tomorrowKey, count: getAppointmentsForDate(tomorrowKey).length },
+      { label: "Day After Tomorrow", date: dayAfterKey, count: getAppointmentsForDate(dayAfterKey).length },
+      { label: "Next Week", date: nextWeekKey, count: getAppointmentsForDate(nextWeekKey).length },
     ]
   }
 
@@ -2430,8 +2590,9 @@ export default function AdminDashboard() {
       const today = new Date().toDateString()
       matchesStatus = new Date(patient.appointment_date).toDateString() === today
     } else if (filterStatus === "custom_date") {
-      // Handle custom date filtering from date picker
-      const targetDate = new Date(selectedDate).toDateString()
+      // Handle custom date filtering from date picker (local date)
+      const parsedTarget = parseLocalDateKey(selectedDate) || new Date(selectedDate)
+      const targetDate = parsedTarget.toDateString()
       matchesStatus = new Date(patient.appointment_date).toDateString() === targetDate
     } else if (filterStatus === "completed_sessions") {
       matchesStatus = (patient.sessions_completed || 0) > 0
@@ -2893,6 +3054,143 @@ export default function AdminDashboard() {
     </div>
   )
 
+  const renderPatientActionButtons = (patient: Patient, includePrimary: boolean) => {
+    const closeMenu = () => setExpandedActions(new Set())
+    const currentPatientData = patients.find(p => p.id === patient.id) || patient
+
+    return (
+      <div className={`grid grid-cols-2 ${includePrimary ? "gap-1.5" : "gap-2"} text-left`}>
+        {includePrimary && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              if (selectedPatientDetail?.id === patient.id) {
+                setSelectedPatientDetail(null)
+              } else {
+                setSelectedPatientDetail(currentPatientData)
+                setViewedPatients(prev => new Set([...prev, patient.id]))
+              }
+              closeMenu()
+            }}
+            className="border-[#0d5c75] text-[#0d5c75] dark:text-teal-300 hover:bg-[#0d5c75] hover:text-white text-xs justify-start h-7"
+          >
+            <Eye className="h-3 w-3 mr-1 shrink-0" /> {selectedPatientDetail?.id === patient.id ? "Hide Details" : "View"}
+          </Button>
+        )}
+
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            setSelectedPatientHistory(currentPatientData)
+            setIsPatientHistoryDialogOpen(true)
+            closeMenu()
+          }}
+          className={includePrimary
+            ? "border-[#8b5cf6] text-[#8b5cf6] hover:bg-[#8b5cf6] hover:text-white text-xs justify-start h-7"
+            : "border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-900/30 text-xs justify-start h-8 rounded-lg"}
+        >
+          <Clock className={`${includePrimary ? "h-3 w-3 mr-1" : "h-3.5 w-3.5 mr-1.5 text-purple-600"} shrink-0`} /> History
+        </Button>
+
+        {includePrimary && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              localStorage.setItem('prescriptionPatient', JSON.stringify(currentPatientData))
+              closeMenu()
+              router.push('/admin/prescription')
+            }}
+            className="border-[#2a9d8f] text-[#2a9d8f] hover:bg-[#2a9d8f] hover:text-white text-xs justify-start h-7"
+          >
+            <Prescription className="h-3 w-3 mr-1 shrink-0" /> Rx
+          </Button>
+        )}
+
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            startVideoCall(currentPatientData)
+            closeMenu()
+          }}
+          className={includePrimary
+            ? "border-blue-500 text-blue-500 hover:bg-blue-500 hover:text-white text-xs justify-start h-7"
+            : "border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/30 text-xs justify-start h-8 rounded-lg"}
+        >
+          <Video className={`${includePrimary ? "h-3 w-3 mr-1" : "h-3.5 w-3.5 mr-1.5 text-blue-600"} shrink-0`} /> {includePrimary ? "Video" : "Video Call"}
+        </Button>
+
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            setPatientForNextAppointment(currentPatientData)
+            setIsBookNextAppointmentOpen(true)
+            closeMenu()
+          }}
+          className={includePrimary
+            ? "border-[#10b981] text-[#10b981] hover:bg-[#10b981] hover:text-white text-xs justify-start h-7"
+            : "border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 text-xs justify-start h-8 rounded-lg"}
+        >
+          <Calendar className={`${includePrimary ? "h-3 w-3 mr-1" : "h-3.5 w-3.5 mr-1.5 text-emerald-600"} shrink-0`} /> {includePrimary ? "Next" : "Next Appt"}
+        </Button>
+
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            generateDetailedReport(currentPatientData)
+            closeMenu()
+          }}
+          className={includePrimary
+            ? "border-[#8b5cf6] text-[#8b5cf6] hover:bg-[#8b5cf6] hover:text-white text-xs justify-start h-7"
+            : "border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 text-xs justify-start h-8 rounded-lg"}
+        >
+          <Download className={`${includePrimary ? "h-3 w-3 mr-1" : "h-3.5 w-3.5 mr-1.5 text-indigo-600"} shrink-0`} /> {includePrimary ? "PDF" : "PDF Report"}
+        </Button>
+
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            handleEditPatient(currentPatientData)
+            closeMenu()
+          }}
+          className={includePrimary
+            ? "border-emerald-600 text-emerald-600 hover:bg-emerald-600 hover:text-white text-xs justify-start h-7"
+            : "border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-900/30 text-xs justify-start h-8 rounded-lg"}
+        >
+          <Edit3 className={`${includePrimary ? "h-3 w-3 mr-1" : "h-3.5 w-3.5 mr-1.5 text-teal-600"} shrink-0`} /> {includePrimary ? "Edit" : "Edit Patient"}
+        </Button>
+
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          onClick={() => {
+            closeMenu()
+            setPatientToDelete(currentPatientData)
+          }}
+          className={includePrimary
+            ? "bg-red-600 hover:bg-red-700 text-white text-xs justify-start h-7"
+            : "bg-red-600 hover:bg-red-700 text-white text-xs justify-start h-8 rounded-lg"}
+        >
+          <Trash2 className={`${includePrimary ? "h-3 w-3 mr-1" : "h-3.5 w-3.5 mr-1.5"} shrink-0`} /> Delete
+        </Button>
+      </div>
+    )
+  }
+
   return (
     <React.Fragment>
 
@@ -2932,7 +3230,17 @@ export default function AdminDashboard() {
               {/* Right Controls: Same-Line Action Buttons & Rounded Theme Toggle */}
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 {/* Add Patient Button */}
-                <Dialog open={isAddPatientDialogOpen} onOpenChange={setIsAddPatientDialogOpen}>
+                <Dialog
+                  open={isAddPatientDialogOpen}
+                  onOpenChange={(open) => {
+                    setIsAddPatientDialogOpen(open)
+                    if (!open) {
+                      setAppointmentDate(undefined)
+                      setAvailableTimeSlots([])
+                      setSelectedTimeSlot(null)
+                    }
+                  }}
+                >
                   <DialogTrigger asChild>
                     <Button
                       size="sm"
@@ -2943,15 +3251,15 @@ export default function AdminDashboard() {
                       <span className="hidden sm:inline">Add</span>
                     </Button>
                   </DialogTrigger>
-                    <DialogContent className="max-w-4xl mx-2 sm:mx-auto max-h-[90vh] overflow-y-auto">
+                    <DialogContent className={`max-w-4xl mx-2 sm:mx-auto max-h-[90vh] overflow-y-auto ${isDarkMode ? "bg-gray-900 text-white border-gray-700" : "bg-white text-slate-900"}`}>
                       <DialogHeader>
-                        <DialogTitle className="text-[#0d5c75] font-poppins flex items-center justify-between text-sm sm:text-base">
+                        <DialogTitle className={`${isDarkMode ? "text-white" : "text-[#0d5c75]"} font-poppins flex items-center justify-between gap-2 pr-8 text-sm sm:text-base`}>
                           <div className="flex items-center gap-2">
-                            <UserPlus className="h-4 w-4 sm:h-5 sm:w-5" />
-                            Add New Patient {isAdvancedMode ? '(Advanced Booking)' : '(Quick Registration)'}
+                            <UserPlus className="h-4 w-4 sm:h-5 sm:w-5 shrink-0" />
+                            <span>Add New Patient {isAdvancedMode ? '(Advanced Booking)' : '(Quick Registration)'}</span>
                           </div>
                           {/* Mode Toggle Switch */}
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 shrink-0">
                             <span className={`text-xs font-medium ${!isAdvancedMode ? 'text-[#2a9d8f]' : 'text-gray-400'}`}>Basic</span>
                             <Switch
                               checked={isAdvancedMode}
@@ -3039,9 +3347,9 @@ export default function AdminDashboard() {
                               <Input
                                 id="appointment_date_date"
                                 type="date"
-                                value={appointmentDate ? appointmentDate.toISOString().split('T')[0] : ''}
+                                value={appointmentDate ? formatLocalDateKey(appointmentDate) : ''}
                                 onChange={(e) => {
-                                  const d = e.target.value ? new Date(e.target.value) : undefined
+                                  const d = e.target.value ? (parseLocalDateKey(e.target.value) || undefined) : undefined
                                   handleAppointmentDateSelection(d)
                                   setSelectedTimeSlot(null)
                                   setNewPatient((prev) => ({ ...prev, appointment_date: '' }))
@@ -3060,6 +3368,7 @@ export default function AdminDashboard() {
                                       {availableTimeSlots.map((slot) => (
                                         <Button
                                           key={slot}
+                                          type="button"
                                           size="sm"
                                           variant={selectedTimeSlot === slot ? "default" : "outline"}
                                           onClick={() => {
@@ -3068,7 +3377,7 @@ export default function AdminDashboard() {
                                             setSelectedTimeSlot(slot)
                                             setNewPatient((prev) => ({ ...prev, appointment_date: dt }))
                                           }}
-                                          className={selectedTimeSlot === slot ? "bg-[#2a9d8f] text-white" : "text-xs"}
+                                          className={selectedTimeSlot === slot ? "bg-[#2a9d8f] hover:bg-[#238a7a] text-white" : "text-xs"}
                                         >
                                           {slot}
                                         </Button>
@@ -3108,11 +3417,11 @@ export default function AdminDashboard() {
                           />
                         </div>
                         <div className="flex flex-col sm:flex-row justify-end gap-2 sm:gap-3">
-                          <Button type="button" variant="outline" onClick={() => setIsAddPatientDialogOpen(false)} className="text-sm">
+                          <Button type="button" variant="outline" onClick={() => setIsAddPatientDialogOpen(false)} disabled={isAddingPatient} className="text-sm">
                             Cancel
                           </Button>
-                          <Button type="submit" className="bg-[#0d5c75] hover:bg-[#0a4a5c] text-sm">
-                            Add Patient
+                          <Button type="submit" disabled={isAddingPatient} className="bg-[#0d5c75] hover:bg-[#0a4a5c] text-white text-sm">
+                            {isAddingPatient ? "Adding..." : "Add Patient"}
                           </Button>
                         </div>
                       </form>
@@ -3220,21 +3529,92 @@ export default function AdminDashboard() {
                 <CardTitle className={`text-sm font-medium ${isDarkMode ? "text-white" : "text-green-600"}`}>
                   Today's Appointments
                 </CardTitle>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
                   <Calendar className={`h-4 w-4 ${isDarkMode ? "text-white" : "text-green-600"}`} />
-                  {/* Date Picker Toggle Button */}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={(e) => {
-                      e.stopPropagation() // Prevent card click
-                      setIsDatePickerOpen(!isDatePickerOpen)
-                    }}
-                    className={`h-6 w-6 p-0 rounded-full hover:bg-green-200/50 ${isDarkMode ? "hover:bg-gray-600" : ""}`}
-                    title="Select different date"
-                  >
-                    <Timer className={`h-3 w-3 ${isDarkMode ? "text-white" : "text-green-600"}`} />
-                  </Button>
+                  {/* Date Picker Popover (click-outside & Escape safe) */}
+                  <Popover open={isDatePickerOpen} onOpenChange={setIsDatePickerOpen}>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className={`h-6 w-6 p-0 rounded-full hover:bg-green-200/50 ${isDarkMode ? "hover:bg-gray-600" : ""}`}
+                        title="Select different date"
+                      >
+                        <Timer className={`h-3 w-3 ${isDarkMode ? "text-white" : "text-green-600"}`} />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="end"
+                      sideOffset={8}
+                      onClick={(e) => e.stopPropagation()}
+                      className={`w-72 p-4 shadow-2xl border border-green-200 ${isDarkMode ? "bg-gray-800 border-gray-600 text-white" : "bg-white text-gray-800"}`}
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h3 className={`font-semibold text-sm ${isDarkMode ? "text-white" : "text-gray-800"}`}>
+                            📅 Select Appointment Date
+                          </h3>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setIsDatePickerOpen(false)}
+                            className="h-6 w-6 p-0"
+                          >
+                            ✕
+                          </Button>
+                        </div>
+
+                        <div className="space-y-2">
+                          <Input
+                            type="date"
+                            value={selectedDate}
+                            onChange={(e) => {
+                              handleDatePickerSelection(e.target.value)
+                              setIsDatePickerOpen(false)
+                            }}
+                            className={`text-sm ${isDarkMode ? "bg-gray-700 border-gray-600 text-white" : ""}`}
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <p className={`text-xs ${isDarkMode ? "text-gray-300" : "text-gray-600"}`}>Quick Options:</p>
+                          <div className="grid grid-cols-2 gap-1">
+                            {getQuickDateOptions().map((option) => (
+                              <Button
+                                type="button"
+                                key={option.label}
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  handleDatePickerSelection(option.date)
+                                  setIsDatePickerOpen(false)
+                                }}
+                                className={`text-xs h-8 ${isDarkMode ? "border-gray-600 text-gray-300 hover:bg-gray-700" : ""}`}
+                              >
+                                {option.label} ({option.count})
+                              </Button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {selectedDate !== formatLocalDateKey(new Date()) && (
+                          <div className={`p-2 rounded text-xs ${isDarkMode ? "bg-gray-700 text-gray-300" : "bg-green-50 text-green-800"}`}>
+                            <p className="font-medium">
+                              Selected: {(parseLocalDateKey(selectedDate) || new Date(selectedDate)).toLocaleDateString('en-US', {
+                                weekday: 'long',
+                                year: 'numeric',
+                                month: 'long',
+                                day: 'numeric'
+                              })}
+                            </p>
+                            <p>Appointments found: {selectedDateAppointments.length}</p>
+                          </div>
+                        )}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
                 </div>
               </CardHeader>
               <CardContent>
@@ -3243,77 +3623,6 @@ export default function AdminDashboard() {
                 </div>
                 <p className={`text-xs ${isDarkMode ? "text-gray-300" : "text-green-500"} mt-1`}>Scheduled for today • Click to view</p>
               </CardContent>
-
-              {/* Date Picker Section */}
-              {isDatePickerOpen && (
-                <div
-                  className={`absolute top-full left-0 right-0 z-50 mt-2 p-4 rounded-lg shadow-2xl border border-green-200 ${isDarkMode ? "bg-gray-800 border-gray-600" : "bg-white"}`}
-                  onClick={(e) => e.stopPropagation()} // Prevent card click when interacting with date picker
-                >
-                  <div className="space-y-3">
-                    {/* Header */}
-                    <div className="flex items-center justify-between">
-                      <h3 className={`font-semibold text-sm ${isDarkMode ? "text-white" : "text-gray-800"}`}>
-                        📅 Select Appointment Date
-                      </h3>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setIsDatePickerOpen(false)}
-                        className="h-6 w-6 p-0"
-                      >
-                        ✕
-                      </Button>
-                    </div>
-
-                    {/* Date Input */}
-                    <div className="space-y-2">
-                      <Input
-                        type="date"
-                        value={selectedDate}
-                        onChange={(e) => handleDatePickerSelection(e.target.value)}
-                        className={`text-sm ${isDarkMode ? "bg-gray-700 border-gray-600 text-white" : ""}`}
-                      />
-                    </div>
-
-                    {/* Quick Date Options */}
-                    <div className="space-y-1">
-                      <p className={`text-xs ${isDarkMode ? "text-gray-300" : "text-gray-600"}`}>Quick Options:</p>
-                      <div className="grid grid-cols-2 gap-1">
-                        {getQuickDateOptions().map((option) => (
-                          <Button
-                            key={option.label}
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              handleDatePickerSelection(option.date)
-                              setIsDatePickerOpen(false)
-                            }}
-                            className={`text-xs h-8 ${isDarkMode ? "border-gray-600 text-gray-300 hover:bg-gray-700" : ""}`}
-                          >
-                            {option.label} ({option.count})
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Selected Date Info */}
-                    {selectedDate !== new Date().toISOString().split('T')[0] && (
-                      <div className={`p-2 rounded text-xs ${isDarkMode ? "bg-gray-700 text-gray-300" : "bg-green-50 text-green-800"}`}>
-                        <p className="font-medium">
-                          Selected: {new Date(selectedDate).toLocaleDateString('en-US', {
-                            weekday: 'long',
-                            year: 'numeric',
-                            month: 'long',
-                            day: 'numeric'
-                          })}
-                        </p>
-                        <p>Appointments found: {selectedDateAppointments.length}</p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
             </Card>
 
             <Card
@@ -3433,15 +3742,20 @@ export default function AdminDashboard() {
                 <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0 no-scrollbar flex-nowrap md:flex-wrap flex-1 w-full">
                   {/* Status Dropdown */}
                   <Select value={filterStatus} onValueChange={setFilterStatus}>
-                    <SelectTrigger className="w-28 sm:w-32 shrink-0 bg-white/10 border-white/20 text-white rounded-xl h-8 sm:h-9 text-xs">
+                    <SelectTrigger className="w-32 sm:w-36 shrink-0 bg-white/10 border-white/20 text-white rounded-xl h-8 sm:h-9 text-xs">
                       <SelectValue placeholder="Status" />
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="all">All Status</SelectItem>
+                      <SelectItem value="today">Today</SelectItem>
                       <SelectItem value="pending">Pending</SelectItem>
                       <SelectItem value="confirmed">Confirmed</SelectItem>
                       <SelectItem value="completed">Completed</SelectItem>
+                      <SelectItem value="completed_sessions">With Sessions</SelectItem>
                       <SelectItem value="cancelled">Cancelled</SelectItem>
+                      {filterStatus === "custom_date" && (
+                        <SelectItem value="custom_date">Date: {selectedDate}</SelectItem>
+                      )}
                     </SelectContent>
                   </Select>
 
@@ -3681,18 +3995,9 @@ export default function AdminDashboard() {
 
                               <div className="flex items-center gap-1.5">
                                 <button
-                                  onClick={async () => {
-                                    if (patient.status === "cancelled") {
-                                      toast({ title: "Cannot modify sessions", description: "Patient is cancelled." })
-                                      return
-                                    }
-                                    const total = patient.total_sessions || 8
-                                    const newCount = Math.max(0, (patient.sessions_completed || 0) - 1)
-                                    const newStatus = newCount >= total ? "completed" : (newCount <= 0 ? "pending" : "confirmed")
-                                    await updatePatient(patient.id, { sessions_completed: newCount, status: newStatus })
-                                    await loadPatients()
-                                  }}
-                                  disabled={patient.status === "cancelled" || compSess <= 0}
+                                  type="button"
+                                  onClick={() => handleStepSessionCount(patient, -1)}
+                                  disabled={patient.status === "cancelled" || compSess <= 0 || updatingSessionIds.has(patient.id)}
                                   className="w-7 h-7 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-30 disabled:pointer-events-none flex items-center justify-center transition-colors active:scale-95"
                                   title="Decrease Session"
                                 >
@@ -3700,66 +4005,24 @@ export default function AdminDashboard() {
                                 </button>
 
                                 <button
-                                  onClick={async () => {
-                                    if (patient.status === "cancelled") {
-                                      toast({ title: "Cannot modify sessions", description: "Patient is cancelled." })
-                                      return
-                                    }
-                                    const total = patient.total_sessions || 8
-                                    const prev = patient.sessions_completed || 0
-                                    const capped = Math.min(total, prev + 1)
-                                    const lastVisit = new Date().toISOString()
-                                    const newStatus = capped >= total ? "completed" : (capped <= 0 ? "pending" : "confirmed")
-                                    await updatePatient(patient.id, { sessions_completed: capped, last_visit: lastVisit, status: newStatus })
-                                    await loadPatients()
-                                  }}
-                                  disabled={patient.status === "cancelled"}
+                                  type="button"
+                                  onClick={() => handleStepSessionCount(patient, 1)}
+                                  disabled={patient.status === "cancelled" || updatingSessionIds.has(patient.id)}
                                   className="w-7 h-7 rounded-lg border border-emerald-300 text-emerald-600 hover:bg-emerald-50 disabled:opacity-30 disabled:pointer-events-none flex items-center justify-center transition-colors active:scale-95"
                                   title="Add Session"
                                 >
                                   <Plus className="h-3 w-3" />
                                 </button>
 
-                                <Dialog>
-                                  <DialogTrigger asChild>
-                                    <button
-                                      className="text-[10px] font-semibold px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300"
-                                      title="Set Total Sessions"
-                                    >
-                                      Edit Total
-                                    </button>
-                                  </DialogTrigger>
-                                  <DialogContent className="w-[calc(100vw-32px)] max-w-sm !bg-white dark:!bg-gray-900 border border-slate-200 dark:border-gray-700 shadow-2xl p-5 rounded-2xl">
-                                    <DialogHeader>
-                                      <DialogTitle className="text-[#0d5c75] dark:text-teal-300">Set Total Sessions</DialogTitle>
-                                    </DialogHeader>
-                                    <div className="space-y-4">
-                                      <Label className="text-slate-700 dark:text-slate-300">Total Sessions for {patient.name}</Label>
-                                      <Input
-                                        type="number"
-                                        min="1"
-                                        max="100"
-                                        defaultValue={patient.total_sessions || 8}
-                                        id={`mob-set-total-${patient.id}`}
-                                        className="!bg-white dark:!bg-slate-800 !text-slate-800 dark:!text-slate-100"
-                                      />
-                                      <Button
-                                        onClick={async () => {
-                                          const el = document.getElementById(`mob-set-total-${patient.id}`) as HTMLInputElement
-                                          const newTotal = parseInt(el?.value || "8")
-                                          const finalCompleted = Math.min(patient.sessions_completed || 0, newTotal)
-                                          const newStatus = finalCompleted >= newTotal ? "completed" : (finalCompleted <= 0 ? "pending" : "confirmed")
-                                          await updatePatient(patient.id, { total_sessions: newTotal, sessions_completed: finalCompleted, status: newStatus })
-                                          await loadPatients()
-                                          toast({ title: "Updated", description: `Prescribed ${newTotal} sessions` })
-                                        }}
-                                        className="w-full bg-[#0d5c75] hover:bg-[#0a4a5c] !text-white font-semibold h-10 rounded-xl shadow-md"
-                                      >
-                                        Save
-                                      </Button>
-                                    </div>
-                                  </DialogContent>
-                                </Dialog>
+                                <button
+                                  type="button"
+                                  onClick={() => openSetTotalSessionsDialog(patient)}
+                                  disabled={patient.status === "cancelled"}
+                                  className="text-[10px] font-semibold px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 disabled:opacity-40 disabled:pointer-events-none"
+                                  title="Set Total Sessions"
+                                >
+                                  Edit Total
+                                </button>
                               </div>
                             </div>
 
@@ -3860,6 +4123,7 @@ export default function AdminDashboard() {
                                     Extended Actions
                                   </span>
                                   <button
+                                    type="button"
                                     onClick={() => toggleActionsExpanded(patient.id)}
                                     className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5"
                                     title="Close actions"
@@ -3868,84 +4132,7 @@ export default function AdminDashboard() {
                                   </button>
                                 </div>
 
-                                <div className="grid grid-cols-2 gap-2 text-left">
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => {
-                                      const currentPatientData = patients.find(p => p.id === patient.id) || patient
-                                      setSelectedPatientHistory(currentPatientData)
-                                      setIsPatientHistoryDialogOpen(true)
-                                      setExpandedActions(new Set())
-                                    }}
-                                    className="border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-900/30 text-xs justify-start h-8 rounded-lg"
-                                  >
-                                    <Clock className="h-3.5 w-3.5 mr-1.5 text-purple-600 shrink-0" /> History
-                                  </Button>
-
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => {
-                                      startVideoCall(patient)
-                                      setExpandedActions(new Set())
-                                    }}
-                                    className="border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/30 text-xs justify-start h-8 rounded-lg"
-                                  >
-                                    <Video className="h-3.5 w-3.5 mr-1.5 text-blue-600 shrink-0" /> Video Call
-                                  </Button>
-
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => {
-                                      const currentPatientData = patients.find(p => p.id === patient.id) || patient
-                                      setPatientForNextAppointment(currentPatientData)
-                                      setIsBookNextAppointmentOpen(true)
-                                      setExpandedActions(new Set())
-                                    }}
-                                    className="border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 text-xs justify-start h-8 rounded-lg"
-                                  >
-                                    <Calendar className="h-3.5 w-3.5 mr-1.5 text-emerald-600 shrink-0" /> Next Appt
-                                  </Button>
-
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => {
-                                      generateDetailedReport(patient)
-                                      setExpandedActions(new Set())
-                                    }}
-                                    className="border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 text-xs justify-start h-8 rounded-lg"
-                                  >
-                                    <Download className="h-3.5 w-3.5 mr-1.5 text-indigo-600 shrink-0" /> PDF Report
-                                  </Button>
-
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    onClick={() => {
-                                      const currentPatientData = patients.find(p => p.id === patient.id) || patient
-                                      handleEditPatient(currentPatientData)
-                                      setExpandedActions(new Set())
-                                    }}
-                                    className="border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-900/30 text-xs justify-start h-8 rounded-lg"
-                                  >
-                                    <Edit3 className="h-3.5 w-3.5 mr-1.5 text-teal-600 shrink-0" /> Edit Patient
-                                  </Button>
-
-                                  <Button
-                                    size="sm"
-                                    variant="destructive"
-                                    onClick={() => {
-                                      setExpandedActions(new Set())
-                                      handleDeletePatient(patient.id)
-                                    }}
-                                    className="bg-red-600 hover:bg-red-700 text-white text-xs justify-start h-8 rounded-lg"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5 mr-1.5 shrink-0" /> Delete
-                                  </Button>
-                                </div>
+                                {renderPatientActionButtons(patient, false)}
                               </div>
                             )}
 
@@ -4151,214 +4338,66 @@ export default function AdminDashboard() {
 
                               <div className="flex items-center gap-1 mt-1">
                                 <button
-                                  onClick={async () => {
-                                    if (patient.status === "cancelled") {
-                                      toast({ title: "Cannot modify sessions", description: "Patient is cancelled." });
-                                      return;
-                                    }
-                                    const total = patient.total_sessions || 8;
-                                    const newCount = Math.max(0, (patient.sessions_completed || 0) - 1);
-                                    const newStatus = newCount >= total ? "completed" : (newCount <= 0 ? "pending" : "confirmed");
-                                    await updatePatient(patient.id, { sessions_completed: newCount, status: newStatus });
-                                    await loadPatients();
-                                  }}
-                                  className="w-5 h-5 rounded border border-red-400 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center transition-colors"
+                                  type="button"
+                                  onClick={() => handleStepSessionCount(patient, -1)}
+                                  disabled={patient.status === "cancelled" || (patient.sessions_completed || 0) <= 0 || updatingSessionIds.has(patient.id)}
+                                  className="w-5 h-5 rounded border border-red-400 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-30 disabled:pointer-events-none flex items-center justify-center transition-colors"
                                   title="Decrease Session"
                                 >
                                   <Minus className="h-2.5 w-2.5" />
                                 </button>
                                 <button
-                                  onClick={async () => {
-                                    if (patient.status === "cancelled") {
-                                      toast({ title: "Cannot modify sessions", description: "Patient is cancelled." });
-                                      return;
-                                    }
-                                    const total = patient.total_sessions || 8;
-                                    const prev = patient.sessions_completed || 0;
-                                    const capped = Math.min(total, prev + 1);
-                                    const lastVisit = new Date().toISOString();
-                                    const newStatus = capped >= total ? "completed" : (capped <= 0 ? "pending" : "confirmed");
-                                    await updatePatient(patient.id, { sessions_completed: capped, last_visit: lastVisit, status: newStatus });
-                                    await loadPatients();
-                                  }}
-                                  className="w-5 h-5 rounded border border-emerald-500 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 flex items-center justify-center transition-colors"
+                                  type="button"
+                                  onClick={() => handleStepSessionCount(patient, 1)}
+                                  disabled={patient.status === "cancelled" || updatingSessionIds.has(patient.id)}
+                                  className="w-5 h-5 rounded border border-emerald-500 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 disabled:opacity-30 disabled:pointer-events-none flex items-center justify-center transition-colors"
                                   title="Add Session"
                                 >
                                   <Plus className="h-2.5 w-2.5" />
                                 </button>
-                                <Dialog>
-                                  <DialogTrigger asChild>
-                                    <button
-                                      className="text-[9px] px-1 py-0.5 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700"
-                                      title="Set Total Sessions"
-                                    >
-                                      Edit
-                                    </button>
-                                  </DialogTrigger>
-                                  <DialogContent className="w-[calc(100vw-32px)] max-w-sm !bg-white dark:!bg-gray-900 border border-slate-200 dark:border-gray-700 shadow-2xl p-5 rounded-2xl">
-                                    <DialogHeader>
-                                      <DialogTitle className="text-[#0d5c75] dark:text-teal-300">Set Total Sessions</DialogTitle>
-                                    </DialogHeader>
-                                    <div className="space-y-4">
-                                      <Label className="text-slate-700 dark:text-slate-300">Total Sessions for {patient.name}</Label>
-                                      <Input
-                                        type="number"
-                                        min="1"
-                                        max="100"
-                                        defaultValue={patient.total_sessions || 8}
-                                        id={`set-total-${patient.id}`}
-                                        className="!bg-white dark:!bg-slate-800 !text-slate-800 dark:!text-slate-100"
-                                      />
-                                      <Button
-                                        onClick={async () => {
-                                          const el = document.getElementById(`set-total-${patient.id}`) as HTMLInputElement | null;
-                                          const newTotal = parseInt(el?.value || "8");
-                                          const finalCompleted = Math.min(patient.sessions_completed || 0, newTotal);
-                                          const newStatus = finalCompleted >= newTotal ? "completed" : (finalCompleted <= 0 ? "pending" : "confirmed");
-                                          await updatePatient(patient.id, { total_sessions: newTotal, sessions_completed: finalCompleted, status: newStatus });
-                                          await loadPatients();
-                                          toast({ title: "Updated", description: `Prescribed ${newTotal} sessions` });
-                                        }}
-                                        className="w-full bg-[#0d5c75] hover:bg-[#0a4a5c] !text-white font-semibold h-10 rounded-xl shadow-md"
-                                      >
-                                        Save
-                                      </Button>
-                                    </div>
-                                  </DialogContent>
-                                </Dialog>
+                                <button
+                                  type="button"
+                                  onClick={() => openSetTotalSessionsDialog(patient)}
+                                  disabled={patient.status === "cancelled"}
+                                  className="text-[9px] px-1 py-0.5 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-40 disabled:pointer-events-none"
+                                  title="Set Total Sessions"
+                                >
+                                  Edit
+                                </button>
                               </div>
                             </div>
                           </TableCell>
 
-                          {/* Col 6: Actions Menu */}
-                          <TableCell className="py-2.5 px-2 align-middle text-right pr-3 overflow-visible">
-                            <div className="relative inline-block text-right overflow-visible">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => toggleActionsExpanded(patient.id)}
-                                className={`h-7 px-2 text-xs ${
-                                  expandedActions.has(patient.id)
-                                    ? "bg-[#0d5c75] text-white border-[#0d5c75]"
-                                    : "border-[#0d5c75]/50 text-[#0d5c75] dark:text-teal-300 hover:bg-[#0d5c75] hover:text-white"
-                                } font-medium transition-colors`}
+                          {/* Col 6: Actions Menu (Portaled Popover prevents table clipping and closes on outside click/Escape) */}
+                          <TableCell className="py-2.5 px-2 align-middle text-right pr-3">
+                            <Popover
+                              open={expandedActions.has(patient.id)}
+                              onOpenChange={(open) => setExpandedActions(open ? new Set([patient.id]) : new Set())}
+                            >
+                              <PopoverTrigger asChild>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className={`h-7 px-2 text-xs ${
+                                    expandedActions.has(patient.id)
+                                      ? "bg-[#0d5c75] text-white border-[#0d5c75]"
+                                      : "border-[#0d5c75]/50 text-[#0d5c75] dark:text-teal-300 hover:bg-[#0d5c75] hover:text-white"
+                                  } font-medium transition-colors`}
+                                >
+                                  <MoreVertical className="h-3 w-3 mr-1" />
+                                  Action
+                                </Button>
+                              </PopoverTrigger>
+                              <PopoverContent
+                                align="end"
+                                sideOffset={6}
+                                collisionPadding={12}
+                                className={`w-64 sm:w-72 max-w-[calc(100vw-2rem)] ${isDarkMode ? "bg-gray-800 border-gray-600 text-white" : "bg-white border-gray-200 text-slate-900"} shadow-2xl border rounded-xl p-2.5`}
                               >
-                                <MoreVertical className="h-3 w-3 mr-1" />
-                                Action
-                              </Button>
-
-                              {expandedActions.has(patient.id) && (
-                                <div className={`absolute top-full right-0 mt-1 z-[9999] w-64 sm:w-72 max-w-[calc(100vw-3rem)] ${isDarkMode ? "bg-gray-800 border-gray-600" : "bg-white border-gray-200"} shadow-2xl border rounded-xl p-2.5 space-y-1.5`}>
-                                  <div className="grid grid-cols-2 gap-1.5 text-left">
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => {
-                                        const currentPatientData = patients.find(p => p.id === patient.id) || patient;
-                                        if (selectedPatientDetail?.id === patient.id) {
-                                          setSelectedPatientDetail(null);
-                                        } else {
-                                          setSelectedPatientDetail(currentPatientData);
-                                          setViewedPatients(prev => new Set([...prev, patient.id]));
-                                        }
-                                        setExpandedActions(new Set());
-                                      }}
-                                      className="border-[#0d5c75] text-[#0d5c75] hover:bg-[#0d5c75] hover:text-white text-xs justify-start h-7"
-                                    >
-                                      <Eye className="h-3 w-3 mr-1" /> {selectedPatientDetail?.id === patient.id ? "Hide Details" : "View"}
-                                    </Button>
-
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => {
-                                        const currentPatientData = patients.find(p => p.id === patient.id) || patient;
-                                        setSelectedPatientHistory(currentPatientData);
-                                        setIsPatientHistoryDialogOpen(true);
-                                        setExpandedActions(new Set());
-                                      }}
-                                      className="border-[#8b5cf6] text-[#8b5cf6] hover:bg-[#8b5cf6] hover:text-white text-xs justify-start h-7"
-                                    >
-                                      <Clock className="h-3 w-3 mr-1" /> History
-                                    </Button>
-
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => {
-                                        const currentPatientData = patients.find(p => p.id === patient.id) || patient;
-                                        localStorage.setItem('prescriptionPatient', JSON.stringify(currentPatientData));
-                                        setExpandedActions(new Set());
-                                        router.push('/admin/prescription');
-                                      }}
-                                      className="border-[#2a9d8f] text-[#2a9d8f] hover:bg-[#2a9d8f] hover:text-white text-xs justify-start h-7"
-                                    >
-                                      <Prescription className="h-3 w-3 mr-1" /> Rx
-                                    </Button>
-
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => {
-                                        startVideoCall(patient);
-                                        setExpandedActions(new Set());
-                                      }}
-                                      className="border-blue-500 text-blue-500 hover:bg-blue-500 hover:text-white text-xs justify-start h-7"
-                                    >
-                                      <Video className="h-3 w-3 mr-1" /> Video
-                                    </Button>
-
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => {
-                                        const currentPatientData = patients.find(p => p.id === patient.id) || patient;
-                                        setPatientForNextAppointment(currentPatientData);
-                                        setIsBookNextAppointmentOpen(true);
-                                        setExpandedActions(new Set());
-                                      }}
-                                      className="border-[#10b981] text-[#10b981] hover:bg-[#10b981] hover:text-white text-xs justify-start h-7"
-                                    >
-                                      <Calendar className="h-3 w-3 mr-1" /> Next
-                                    </Button>
-
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => generateDetailedReport(patient)}
-                                      className="border-[#8b5cf6] text-[#8b5cf6] hover:bg-[#8b5cf6] hover:text-white text-xs justify-start h-7"
-                                    >
-                                      <Download className="h-3 w-3 mr-1" /> PDF
-                                    </Button>
-
-                                    <Button
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() => {
-                                        const currentPatientData = patients.find(p => p.id === patient.id) || patient;
-                                        handleEditPatient(currentPatientData);
-                                        setExpandedActions(new Set());
-                                      }}
-                                      className="border-emerald-600 text-emerald-600 hover:bg-emerald-600 hover:text-white text-xs justify-start h-7"
-                                    >
-                                      <Edit3 className="h-3 w-3 mr-1" /> Edit
-                                    </Button>
-
-                                    <Button
-                                      size="sm"
-                                      variant="destructive"
-                                      onClick={() => {
-                                        setExpandedActions(new Set());
-                                        handleDeletePatient(patient.id);
-                                      }}
-                                      className="bg-red-600 hover:bg-red-700 text-xs justify-start h-7"
-                                    >
-                                      <Trash2 className="h-3 w-3 mr-1" /> Delete
-                                    </Button>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
+                                {renderPatientActionButtons(patient, true)}
+                              </PopoverContent>
+                            </Popover>
                           </TableCell>
                         </TableRow>
 
@@ -5151,19 +5190,20 @@ export default function AdminDashboard() {
 
       {/* Patient History Dialog */}
       <Dialog open={isPatientHistoryDialogOpen} onOpenChange={setIsPatientHistoryDialogOpen}>
-        <DialogContent className="w-[calc(100vw-24px)] sm:w-full max-w-7xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <div className="flex items-center justify-between gap-4">
-              <DialogTitle className="text-[#0d5c75] font-poppins flex items-center gap-3">
-                <div className="w-12 h-12 bg-gradient-to-br from-[#8b5cf6] to-[#6366f1] rounded-full flex items-center justify-center">
-                  <Clock className="h-6 w-6 text-white" />
+        <DialogContent className={`w-[calc(100vw-24px)] sm:w-full max-w-7xl max-h-[90vh] overflow-y-auto ${isDarkMode ? "bg-gray-900 text-white border-gray-700" : "bg-white text-slate-900"}`}>
+          <DialogHeader className="pr-10">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <DialogTitle className={`${isDarkMode ? "text-white" : "text-[#0d5c75]"} font-poppins flex items-center gap-3`}>
+                <div className="w-10 h-10 sm:w-12 sm:h-12 bg-gradient-to-br from-[#8b5cf6] to-[#6366f1] rounded-full flex items-center justify-center shrink-0">
+                  <Clock className="h-5 w-5 sm:h-6 sm:w-6 text-white" />
                 </div>
-                <span>Complete Patient History - {selectedPatientHistory?.name}</span>
+                <span className="truncate">Complete Patient History - {selectedPatientHistory?.name}</span>
               </DialogTitle>
               {selectedPatientHistory && (
                 <Button
+                  type="button"
                   variant="outline"
-                  className="border-[#2a9d8f] text-[#2a9d8f] hover:bg-[#2a9d8f] hover:text-white"
+                  className="border-[#2a9d8f] text-[#2a9d8f] hover:bg-[#2a9d8f] hover:text-white shrink-0 self-start sm:self-auto"
                   onClick={downloadPatientHistoryPDF}
                 >
                   <Download className="h-4 w-4 mr-2" />
@@ -5195,7 +5235,7 @@ export default function AdminDashboard() {
                         <p><span className="font-medium">Name:</span> {selectedPatientHistory.name}</p>
                         <p><span className="font-medium">Phone:</span> {selectedPatientHistory.phone}</p>
                         <p><span className="font-medium">Email:</span> {selectedPatientHistory.email || 'Not provided'}</p>
-                        <p><span className="font-medium">Patient Code:</span> <code className="bg-gray-100 px-2 py-1 rounded text-xs">{getPatientCodeById(selectedPatientHistory.id)}</code></p>
+                        <p><span className="font-medium">Patient Code:</span> <code className="bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded text-xs">{getOrAssignPatientCode(selectedPatientHistory)}</code></p>
                       </div>
                     </div>
 
@@ -5207,7 +5247,7 @@ export default function AdminDashboard() {
                       <div className="space-y-2 text-sm">
                         <p><span className="font-medium">Total Sessions:</span>
                           <Badge variant="secondary" className="ml-2">
-                            {selectedPatientHistory.sessions_completed || 0}
+                            {selectedPatientHistory.sessions_completed || 0} / {selectedPatientHistory.total_sessions || 8}
                           </Badge>
                         </p>
                         <p><span className="font-medium">First Visit:</span> {new Date(selectedPatientHistory.appointment_date).toLocaleDateString()}</p>
@@ -5217,7 +5257,7 @@ export default function AdminDashboard() {
                             variant={selectedPatientHistory.status === 'completed' ? 'default' : selectedPatientHistory.status === 'pending' ? 'secondary' : 'outline'}
                             className="ml-2"
                           >
-                            {selectedPatientHistory.status.toUpperCase()}
+                            {(selectedPatientHistory.status || 'pending').toUpperCase()}
                           </Badge>
                         </p>
                       </div>
@@ -5239,7 +5279,7 @@ export default function AdminDashboard() {
                             variant={selectedPatientHistory.urgency === 'emergency' ? 'destructive' : selectedPatientHistory.urgency === 'urgent' ? 'secondary' : 'outline'}
                             className="ml-2"
                           >
-                            {selectedPatientHistory.urgency.toUpperCase()}
+                            {(selectedPatientHistory.urgency || 'normal').toUpperCase()}
                           </Badge>
                         </p>
                         <p><span className="font-medium">Payment:</span> {(selectedPatientHistory.payment_method || 'cash').toUpperCase()}</p>
@@ -5265,32 +5305,46 @@ export default function AdminDashboard() {
                 </CardHeader>
                 <CardContent className="p-6">
                   <div className="space-y-6">
-                    {/* Generate session history based on patient data */}
+                    {/* Prefer real appointment_history entries when recorded, otherwise synthesize timeline */}
                     {(() => {
-                      const sessions = []
-                      const sessionsCount = selectedPatientHistory.sessions_completed || 0
-                      const startDate = new Date(selectedPatientHistory.appointment_date)
+                      const recordedHistory = Array.isArray(selectedPatientHistory.appointment_history)
+                        ? selectedPatientHistory.appointment_history
+                        : []
 
-                      // Create session entries
-                      for (let i = 0; i <= Math.max(sessionsCount, 0); i++) {
-                        const sessionDate = new Date(startDate)
-                        sessionDate.setDate(sessionDate.getDate() + (i * 7)) // Weekly sessions
-
-                        const isCompleted = i < sessionsCount
-                        const isUpcoming = i === sessionsCount && selectedPatientHistory.status === 'confirmed'
-                        const isCurrent = i === 0
-
-                        sessions.push({
-                          sessionNumber: i + 1,
-                          date: sessionDate,
-                          status: isCompleted ? 'completed' : isUpcoming ? 'upcoming' : isCurrent ? 'current' : 'scheduled',
-                          type: selectedPatientHistory.session_type,
-                          notes: isCurrent ? (selectedPatientHistory.notes || 'Initial consultation') :
-                            isCompleted ? 'Gonstead adjustment completed successfully' :
-                              'Session pending',
-                          prescription: i === 0 && selectedPatientHistory.prescription_generated ? `RX${String(selectedPatientHistory.prescription_count || 1).padStart(3, '0')}` : null
-                        })
-                      }
+                      const sessions = recordedHistory.length > 0
+                        ? recordedHistory.map((h, idx) => ({
+                            sessionNumber: h.session_number || idx + 1,
+                            date: new Date(h.appointment_date),
+                            status: h.status || 'completed',
+                            type: h.session_type || selectedPatientHistory.session_type,
+                            notes: h.notes || 'Gonstead adjustment completed successfully',
+                            prescription: idx === 0 && selectedPatientHistory.prescription_generated
+                              ? `RX${String(selectedPatientHistory.prescription_count || 1).padStart(3, '0')}`
+                              : null
+                          }))
+                        : (() => {
+                            const list = []
+                            const sessionsCount = selectedPatientHistory.sessions_completed || 0
+                            const startDate = new Date(selectedPatientHistory.appointment_date)
+                            for (let i = 0; i <= Math.max(sessionsCount, 0); i++) {
+                              const sessionDate = new Date(startDate)
+                              sessionDate.setDate(sessionDate.getDate() + (i * 7))
+                              const isCompleted = i < sessionsCount
+                              const isUpcoming = i === sessionsCount && selectedPatientHistory.status === 'confirmed'
+                              const isCurrent = i === 0
+                              list.push({
+                                sessionNumber: i + 1,
+                                date: sessionDate,
+                                status: isCompleted ? 'completed' : isUpcoming ? 'upcoming' : isCurrent ? 'current' : 'scheduled',
+                                type: selectedPatientHistory.session_type,
+                                notes: isCurrent ? (selectedPatientHistory.notes || 'Initial consultation') :
+                                  isCompleted ? 'Gonstead adjustment completed successfully' :
+                                    'Session pending',
+                                prescription: i === 0 && selectedPatientHistory.prescription_generated ? `RX${String(selectedPatientHistory.prescription_count || 1).padStart(3, '0')}` : null
+                              })
+                            }
+                            return list
+                          })()
 
                       return sessions.slice(0, 10).map((session, index) => (
                         <div key={index} className="flex items-start space-x-4 relative">
@@ -5339,7 +5393,9 @@ export default function AdminDashboard() {
                               <div>
                                 <p className="font-medium text-gray-600">Date & Time</p>
                                 <p className="text-[#0d5c75]">
-                                  {session.date.toLocaleDateString()} at {session.date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                                  {!Number.isNaN(session.date.getTime())
+                                    ? `${session.date.toLocaleDateString()} at ${session.date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                                    : 'Date not set'}
                                 </p>
                               </div>
 
@@ -5502,17 +5558,20 @@ export default function AdminDashboard() {
       </Dialog>
 
       {/* Edit Patient Dialog */}
-      <Dialog open={isEditPatientDialogOpen} onOpenChange={setIsEditPatientDialogOpen}>
-        <DialogContent className="w-[calc(100vw-24px)] sm:w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+      <Dialog open={isEditPatientDialogOpen} onOpenChange={(open) => {
+        setIsEditPatientDialogOpen(open)
+        if (!open) setEditingPatient(null)
+      }}>
+        <DialogContent className={`w-[calc(100vw-24px)] sm:w-full max-w-2xl max-h-[90vh] overflow-y-auto ${isDarkMode ? "bg-gray-900 text-white border-gray-700" : "bg-white text-slate-900"}`}>
           <DialogHeader>
-            <DialogTitle className="text-[#0d5c75] font-poppins flex items-center gap-2">
+            <DialogTitle className={`${isDarkMode ? "text-white" : "text-[#0d5c75]"} font-poppins flex items-center gap-2 pr-6`}>
               <Edit3 className="h-5 w-5" />
               Edit Patient Information
             </DialogTitle>
           </DialogHeader>
           {editingPatient && (
             <form onSubmit={handleUpdatePatient} className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <Label htmlFor="edit-name">Full Name *</Label>
                   <Input
@@ -5541,7 +5600,7 @@ export default function AdminDashboard() {
                   onChange={(e) => setEditingPatient(prev => prev ? { ...prev, email: e.target.value } : null)}
                 />
               </div>
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <Label htmlFor="edit-session-type">Session Type</Label>
                   <Select
@@ -5583,7 +5642,7 @@ export default function AdminDashboard() {
                 <Input
                   id="edit-appointment-date"
                   type="datetime-local"
-                  value={editingPatient.appointment_date}
+                  value={editingPatient.appointment_date || ''}
                   onChange={(e) => setEditingPatient(prev => prev ? { ...prev, appointment_date: e.target.value } : null)}
                   required
                 />
@@ -5598,11 +5657,11 @@ export default function AdminDashboard() {
                 />
               </div>
               <div className="flex justify-end gap-3">
-                <Button type="button" variant="outline" onClick={() => setIsEditPatientDialogOpen(false)}>
+                <Button type="button" variant="outline" disabled={isUpdatingPatient} onClick={() => setIsEditPatientDialogOpen(false)}>
                   Cancel
                 </Button>
-                <Button type="submit" className="bg-[#0d5c75] hover:bg-[#0a4a5c]">
-                  Update Patient
+                <Button type="submit" disabled={isUpdatingPatient} className="bg-[#0d5c75] hover:bg-[#0a4a5c] text-white">
+                  {isUpdatingPatient ? "Updating..." : "Update Patient"}
                 </Button>
               </div>
             </form>
@@ -6107,12 +6166,107 @@ export default function AdminDashboard() {
         </DialogContent>
       </Dialog>
 
+      {/* Controlled Set Total Sessions Dialog (auto-closes on save & validates 1..100) */}
+      <Dialog
+        open={!!sessionEditPatient}
+        onOpenChange={(open) => {
+          if (!open && !isSavingSessionTotal) setSessionEditPatient(null)
+        }}
+      >
+        <DialogContent className="w-[calc(100vw-32px)] max-w-sm !bg-white dark:!bg-gray-900 border border-slate-200 dark:border-gray-700 shadow-2xl p-5 rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-[#0d5c75] dark:text-teal-300">Set Total Sessions</DialogTitle>
+          </DialogHeader>
+          {sessionEditPatient && (
+            <form onSubmit={handleSaveTotalSessions} className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="controlled-set-total-sessions" className="text-slate-700 dark:text-slate-300">
+                  Total Sessions for {sessionEditPatient.name}
+                </Label>
+                <Input
+                  id="controlled-set-total-sessions"
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={sessionTotalInput}
+                  onChange={(e) => setSessionTotalInput(e.target.value)}
+                  className="!bg-white dark:!bg-slate-800 !text-slate-800 dark:!text-slate-100"
+                  required
+                />
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Completed so far: {sessionEditPatient.sessions_completed || 0}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setSessionEditPatient(null)}
+                  disabled={isSavingSessionTotal}
+                  className="flex-1 rounded-xl"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isSavingSessionTotal}
+                  className="flex-1 bg-[#0d5c75] hover:bg-[#0a4a5c] !text-white font-semibold h-10 rounded-xl shadow-md"
+                >
+                  {isSavingSessionTotal ? "Saving..." : "Save"}
+                </Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Patient Confirmation AlertDialog */}
+      <AlertDialog
+        open={!!patientToDelete}
+        onOpenChange={(open) => {
+          if (!open && !isDeletingPatient) setPatientToDelete(null)
+        }}
+      >
+        <AlertDialogContent className="!bg-white dark:!bg-gray-900 border border-slate-200 dark:border-gray-700 rounded-2xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-red-600 dark:text-red-400 flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5" />
+              Delete Patient Record?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="text-slate-600 dark:text-slate-300">
+              {patientToDelete ? (
+                <>
+                  This will permanently remove <span className="font-semibold text-slate-900 dark:text-white">{patientToDelete.name}</span> ({patientToDelete.phone}, code <span className="font-mono">{getOrAssignPatientCode(patientToDelete)}</span>). This action cannot be undone.
+                </>
+              ) : null}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isDeletingPatient} className="rounded-xl">
+              Keep Record
+            </AlertDialogCancel>
+            <AlertDialogAction
+              disabled={isDeletingPatient}
+              onClick={(e) => {
+                e.preventDefault()
+                if (patientToDelete) {
+                  handleDeletePatient(patientToDelete.id)
+                }
+              }}
+              className="bg-red-600 hover:bg-red-700 text-white rounded-xl"
+            >
+              {isDeletingPatient ? "Deleting..." : "Delete Permanently"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {/* FLOATING REAL-TIME WHATSAPP-STYLE PATIENT-DOCTOR DIRECT CHAT INBOX */}
       <DoctorWhatsAppChatInbox isFloating={true} />
 
       {/* Debug: Show admin user info */}
       {process.env.NODE_ENV === 'development' && (
-        <div className="fixed bottom-4 left-4 bg-black/80 text-white p-2 rounded text-xs">
+        <div className="fixed bottom-4 left-4 md:left-20 z-30 pointer-events-none bg-black/80 text-white p-2 rounded text-xs">
           Debug Admin: {adminUser?.email} | {adminUser?.name}
         </div>
       )}

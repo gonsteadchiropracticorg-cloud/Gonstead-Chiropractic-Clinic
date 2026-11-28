@@ -1,6 +1,6 @@
 /**
  * Firebase Firestore CRUD Layer (Safe Null-Guarded)
- * Mirrors the API surface of lib/supabase.ts so it can be used as a drop-in replacement.
+ * Primary Firestore database repository for patients, staff, prescriptions, payments, and logs.
  */
 
 import {
@@ -70,6 +70,8 @@ export interface Patient {
     session_type: string
     status: string
     notes?: string
+    completed_at?: string
+    session_number?: number
   }>
 }
 

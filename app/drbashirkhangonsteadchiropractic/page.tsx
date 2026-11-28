@@ -28,7 +28,6 @@ import {
 } from "lucide-react"
 import { useToast } from "@/hooks/use-toast"
 import { 
-  supabase, 
   resetUserCredentials, 
   deleteUserAccount, 
   updateUserProfile,
@@ -147,7 +146,7 @@ export default function SecureCredentialsReset() {
         addToHistory("✅ Two-factor authentication verified")
       }
 
-      // Reset credentials in Supabase
+      // Reset credentials in Firebase Auth
       const result = await resetUserCredentials({
         currentEmail: currentEmail.trim(),
         newEmail: newEmail.trim() || currentEmail.trim(),
@@ -672,7 +671,7 @@ export default function SecureCredentialsReset() {
                 </div>
                 <div className="flex items-center gap-2 text-sm">
                   <CheckCircle className="h-4 w-4 text-green-500" />
-                  <span>Supabase Encrypted</span>
+                  <span>Firebase Encrypted</span>
                 </div>
                 <div className="flex items-center gap-2 text-sm">
                   <CheckCircle className="h-4 w-4 text-green-500" />

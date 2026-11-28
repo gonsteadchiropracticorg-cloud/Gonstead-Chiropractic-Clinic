@@ -139,7 +139,7 @@ export function AdminAutoSidebar() {
       <button
         type="button"
         onClick={() => setIsMobileOpen(true)}
-        className="md:hidden fixed top-2.5 left-2.5 z-40 p-2 rounded-xl bg-[#0d5c75]/95 hover:bg-[#0a485c] text-white shadow-lg border border-white/20 backdrop-blur-md active:scale-95 transition-all flex items-center gap-1.5"
+        className="md:hidden admin-glass-mobile-trigger top-2.5 left-2.5 z-40 px-2.5 py-2 rounded-2xl text-white active:scale-95 transition-all flex items-center gap-1.5"
         title="Open Navigation Menu"
         aria-label="Open Admin Menu"
       >
@@ -150,7 +150,7 @@ export function AdminAutoSidebar() {
       {/* Mobile Backdrop when drawer is open */}
       {isMobileOpen && (
         <div
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[99998] md:hidden transition-opacity"
+          className="fixed inset-0 bg-[#041821]/55 backdrop-blur-sm z-[99998] md:hidden transition-opacity"
           onClick={() => setIsMobileOpen(false)}
         />
       )}
@@ -158,31 +158,26 @@ export function AdminAutoSidebar() {
       {/* Desktop Touch/Pin Backdrop when pinned open */}
       {isPinnedOpen && (
         <div
-          className="hidden md:block fixed inset-0 bg-black/40 backdrop-blur-xs z-30 transition-opacity"
+          className="hidden md:block fixed inset-0 bg-[#041821]/35 backdrop-blur-sm z-30 transition-opacity"
           onClick={() => setIsPinnedOpen(false)}
         />
       )}
 
-      {/* Main Admin Sidebar: Collapsible Slide-in Drawer on Mobile (<md), Fixed Icon Rail on Desktop (md+) */}
+      {/* Main Admin Sidebar: Floating Glassmorphism Rail with Animated Circulating Rounded Border */}
       <aside
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
-        className={`fixed top-0 left-0 h-screen transition-all duration-300 ease-in-out flex flex-col justify-between select-none ${
-          // Mobile state: off-screen by default, slides in when open
+        className={`admin-glass-sidebar fixed top-2 left-2 h-[calc(100vh-1rem)] md:top-2.5 md:left-2.5 md:h-[calc(100vh-1.25rem)] overflow-hidden flex flex-col justify-between select-none ${
+          // Mobile state: completely off-screen by default, slides into floating inset when open
           isMobileOpen
-            ? "translate-x-0 w-72 z-[99999] shadow-2xl"
-            : "-translate-x-full md:translate-x-0"
+            ? "translate-x-0 w-72 z-[99999]"
+            : "-translate-x-[calc(100%+1rem)] md:translate-x-0"
         } ${
-          // Desktop state: 16 (64px) narrow rail, expands to 72 (288px) on hover/pin
-          isExpanded ? "md:w-72" : "md:w-16"
+          // Desktop state: 16 (64px) narrow glass rail, expands to 72 (288px) on hover/pin
+          isExpanded ? "md:w-72 admin-glass-sidebar-expanded" : "md:w-16"
         } md:z-40 ${
-          isDarkMode
-            ? "bg-gradient-to-b from-[#061820] via-[#0b2430] to-[#041017] text-white border-r border-[#153e52]"
-            : "bg-gradient-to-b from-[#0d5c75] via-[#104859] to-[#0a3a47] text-white border-r border-[#0d5c75]/30"
+          isDarkMode ? "admin-glass-sidebar-dark" : "admin-glass-sidebar-light"
         }`}
-        style={{
-          boxShadow: (isExpanded || isMobileOpen) ? "12px 0 36px rgba(13,92,117,0.4)" : "4px 0 18px rgba(13,92,117,0.22)",
-        }}
         aria-label="Admin Navigation"
       >
         {/* Top Header / Clinic Branding - Clicking toggles pin open/close */}
@@ -213,7 +208,7 @@ export function AdminAutoSidebar() {
             <h2 className="font-bold text-sm text-white tracking-wide leading-tight font-poppins">
               Dr. Bashir Khan
             </h2>
-            <p className="text-[11px] text-[#2a9d8f] font-semibold">Gonstead Admin Portal</p>
+            <p className="text-[11px] text-teal-200 font-semibold tracking-wide">Gonstead Admin Portal</p>
           </div>
 
           {/* Close/Toggle icon when expanded or mobile drawer open */}
@@ -252,8 +247,8 @@ export function AdminAutoSidebar() {
                 title={item.title}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-all duration-200 relative group ${
                   isActive
-                    ? "bg-gradient-to-r from-[#2a9d8f] to-[#238a7a] text-white shadow-md shadow-teal-950/30 font-semibold"
-                    : "text-slate-100 hover:bg-white/10 hover:text-white"
+                    ? "admin-glass-nav-active"
+                    : "admin-glass-nav-item"
                 }`}
               >
                 {/* Active Indicator Bar */}

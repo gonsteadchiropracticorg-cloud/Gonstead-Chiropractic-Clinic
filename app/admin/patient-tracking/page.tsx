@@ -143,12 +143,12 @@ export default function PatientTrackingPage() {
         return
       }
 
-      const supabasePatients = data || []
+      const firestorePatients = data || []
       const localStoragePatients = JSON.parse(localStorage.getItem("gonstead_patients") || "[]")
       
       // Merge patients with proper deduplication
-      const mergedPatients = [...supabasePatients]
-      const existingIds = new Set(supabasePatients.map(p => p.id))
+      const mergedPatients = [...firestorePatients]
+      const existingIds = new Set(firestorePatients.map(p => p.id))
       
       localStoragePatients.forEach((localPatient: Patient) => {
         if (!existingIds.has(localPatient.id)) {
@@ -190,12 +190,12 @@ export default function PatientTrackingPage() {
         const { data, error } = await getPatients()
         if (error) throw error
 
-        const supabasePatients = data || []
+        const firestorePatients = data || []
         const localStoragePatients = JSON.parse(localStorage.getItem("gonstead_patients") || "[]")
         
         // Merge with deduplication
-        const allPatients = [...supabasePatients]
-        const existingIds = new Set(supabasePatients.map(p => p.id))
+        const allPatients = [...firestorePatients]
+        const existingIds = new Set(firestorePatients.map(p => p.id))
         
         localStoragePatients.forEach((localPatient: Patient) => {
           if (!existingIds.has(localPatient.id)) {
@@ -229,12 +229,12 @@ export default function PatientTrackingPage() {
         const { data, error } = await getPatients()
         if (error) throw error
 
-        const supabasePatients = data || []
+        const firestorePatients = data || []
         const localStoragePatients = JSON.parse(localStorage.getItem("gonstead_patients") || "[]")
         
         // Merge with deduplication
-        const allPatients = [...supabasePatients]
-        const existingIds = new Set(supabasePatients.map(p => p.id))
+        const allPatients = [...firestorePatients]
+        const existingIds = new Set(firestorePatients.map(p => p.id))
         
         localStoragePatients.forEach((localPatient: Patient) => {
           if (!existingIds.has(localPatient.id)) {

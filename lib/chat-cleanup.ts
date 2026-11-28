@@ -1,47 +1,28 @@
-import { supabase } from './supabase'
+import { deleteStaffChatMessageFirestore, getAllStaffChatMessagesFirestore } from "./firebase-chat-db"
 
-// Auto-delete expired messages (older than 24 hours)
+// Auto-delete expired chat messages (older than 24 hours) in Firestore
 export async function deleteExpiredMessages() {
   try {
-    const { data, error } = await supabase
-      .from('chat_messages')
-      .delete()
-      .lt('expires_at', new Date().toISOString())
-      .select('id')
-
-    if (error) {
-      console.error('Error deleting expired messages:', error)
-      return { success: false, error }
-    }
-
-    console.log(`Deleted ${data?.length || 0} expired messages`)
-    return { success: true, deletedCount: data?.length || 0 }
+    const nowIso = new Date().toISOString()
+    const messages = await getAllStaffChatMessagesFirestore()
+    const expired = messages.filter((m) => m.expires_at && m.expires_at < nowIso)
+    await Promise.all(expired.map((m) => deleteStaffChatMessageFirestore(m.id)))
+    return { success: true, deletedCount: expired.length }
   } catch (error) {
-    console.error('Error in deleteExpiredMessages:', error)
+    console.error("[Firestore Chat Cleanup] Error deleting expired messages:", error)
     return { success: false, error }
   }
 }
 
-// Schedule auto-delete to run every hour
 export function scheduleAutoDelete() {
-  // Run immediately on load
   deleteExpiredMessages()
-  
-  // Then run every hour
-  const interval = setInterval(deleteExpiredMessages, 60 * 60 * 1000) // 1 hour in milliseconds
-  
-  // Cleanup on page unload
-  if (typeof window !== 'undefined') {
-    window.addEventListener('beforeunload', () => {
-      clearInterval(interval)
-    })
+  const interval = setInterval(deleteExpiredMessages, 60 * 60 * 1000)
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeunload", () => clearInterval(interval))
   }
-  
   return interval
 }
 
-// Manual cleanup function for testing
 export async function manualCleanup() {
-  const result = await deleteExpiredMessages()
-  return result
+  return deleteExpiredMessages()
 }

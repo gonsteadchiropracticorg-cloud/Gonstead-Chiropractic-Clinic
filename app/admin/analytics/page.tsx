@@ -61,18 +61,8 @@ import { useSeamlessData } from "@/hooks/use-silent-sync"
 import { SeamlessDotIndicator } from "@/components/ui/seamless-update-indicator"
 
 export default function AdminAnalytics() {
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    if (typeof window !== "undefined") {
-      return localStorage.getItem("admin_authenticated") === "true"
-    }
-    return false
-  })
-  const [isCheckingAuth, setIsCheckingAuth] = useState(() => {
-    if (typeof window !== "undefined") {
-      return localStorage.getItem("admin_authenticated") !== "true"
-    }
-    return true
-  })
+  const [isAuthenticated, setIsAuthenticated] = useState(false)
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true)
   const [activeTab, setActiveTab] = useState<"clinic" | "website">("clinic")
   const [patients, setPatients] = useState<any[]>(() => {
     if (typeof window !== "undefined") {
@@ -127,35 +117,13 @@ export default function AdminAnalytics() {
         return
       }
       
-      // Check localStorage first to prevent loops (same as dashboard)
-      const isAuthenticatedLocal = localStorage.getItem("admin_authenticated")
-      const storedEmail = localStorage.getItem("admin_email")
-
-      if (isAuthenticatedLocal === "true" && storedEmail) {
-        setIsAuthenticated(true)
-        setIsCheckingAuth(false)
-        await loadInitialData()
-        return
-      }
-
-      // If no localStorage, check Supabase auth
+      // Check live Firebase Authentication session
       const { user } = await getCurrentUser()
-      const adminEmails = [
-        "bashirahmad123.org@gmail.com",
-        "Bashirahmad123.org@gmail.com",
-        "admin@gonsteadchiropractic.com",
-        "dr.bashir@gonsteadchiropractic.com",
-      ]
-
-      if (!user || !adminEmails.includes(user.email?.toLowerCase() || "")) {
+      if (!user) {
         setIsCheckingAuth(false)
         router.push("/admin/auth")
         return
       }
-
-      // Store auth in localStorage to prevent future loops
-      localStorage.setItem("admin_authenticated", "true")
-      localStorage.setItem("admin_email", user.email || "")
 
       setIsAuthenticated(true)
       setIsCheckingAuth(false)

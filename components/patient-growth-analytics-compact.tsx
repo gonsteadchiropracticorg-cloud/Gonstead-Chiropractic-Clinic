@@ -10,7 +10,6 @@ import {
   Users, 
   BarChart3,
   Activity,
-  X,
   Download,
   PieChart
 } from "lucide-react"
@@ -144,17 +143,12 @@ export function PatientGrowthAnalytics({
         }`}
       >
         {/* Header */}
-        <DialogHeader className="flex-shrink-0 pb-2">
+        <DialogHeader className="flex-shrink-0 pb-2 pr-8">
           <div className="flex items-center justify-between">
             <DialogTitle className="flex items-center gap-2 text-lg">
               <BarChart3 className={`h-5 w-5 ${isDarkMode ? "text-blue-400" : "text-blue-600"}`} />
               Patient Analytics Dashboard
             </DialogTitle>
-            <div className="flex items-center gap-2">
-              <Button size="sm" variant="ghost" onClick={onClose} className="h-7">
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
           </div>
         </DialogHeader>
 

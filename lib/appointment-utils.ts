@@ -1,4 +1,4 @@
-import type { Patient } from './supabase'
+import type { Patient } from './firebase-db'
 
 // Appointment reminder system
 export interface AppointmentReminder {
@@ -21,6 +21,9 @@ export function checkAppointmentConflict(
 ): { hasConflict: boolean; conflictingPatient?: Patient; message?: string } {
   const newDate = new Date(newAppointmentDate)
   const newTime = newDate.getTime()
+  if (Number.isNaN(newTime)) {
+    return { hasConflict: false }
+  }
   
   // Session duration: 40 minutes for both in-clinic and video
   const SESSION_DURATION_MS = 40 * 60 * 1000
@@ -34,6 +37,7 @@ export function checkAppointmentConflict(
     
     const existingDate = new Date(patient.appointment_date)
     const existingTime = existingDate.getTime()
+    if (Number.isNaN(existingTime)) continue
     
     // Check if appointments overlap
     const timeDifference = Math.abs(newTime - existingTime)
@@ -54,10 +58,12 @@ export function checkAppointmentConflict(
 export function getAvailableTimeSlots(
   date: Date,
   existingPatients: Patient[],
-  clinicHours: { start: number; end: number } = { start: 8, end: 18 }
+  clinicHours: { start: number; end: number } = { start: 8, end: 18 },
+  excludePatientId?: string
 ): string[] {
   const slots: string[] = []
   const SESSION_INTERVAL_MINUTES = 40
+  const nowMs = Date.now()
   
   // Check if it's Sunday
   if (date.getDay() === 0) {
@@ -69,16 +75,18 @@ export function getAvailableTimeSlots(
     for (let minute = 0; minute < 60; minute += SESSION_INTERVAL_MINUTES) {
       const totalMinutes = hour * 60 + minute
       if (totalMinutes >= clinicHours.start * 60 && totalMinutes < clinicHours.end * 60) {
+        // Check if this slot is in the past or conflicts with another booking
+        const testDate = new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour, minute, 0, 0)
+        if (testDate.getTime() <= nowMs) {
+          continue
+        }
+
         const displayHour = hour > 12 ? hour - 12 : hour === 0 ? 12 : hour
         const period = hour >= 12 ? 'PM' : 'AM'
         const formattedMinute = minute.toString().padStart(2, '0')
         const timeSlot = `${displayHour}:${formattedMinute} ${period}`
         
-        // Check if this slot is available
-        const testDate = new Date(date)
-        testDate.setHours(hour, minute, 0, 0)
-        
-        const conflict = checkAppointmentConflict(testDate.toISOString(), existingPatients)
+        const conflict = checkAppointmentConflict(testDate.toISOString(), existingPatients, excludePatientId)
         if (!conflict.hasConflict) {
           slots.push(timeSlot)
         }

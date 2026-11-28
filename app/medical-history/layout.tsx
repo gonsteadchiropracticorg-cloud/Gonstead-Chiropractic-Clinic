@@ -14,7 +14,7 @@ export default function MedicalHistoryLayout({
   return (
     <div className="relative min-h-screen">
       <AdminAutoSidebar />
-      <div className="pl-16 transition-all duration-300">
+      <div className="pl-0 md:pl-20 transition-all duration-300">
         {children}
       </div>
     </div>

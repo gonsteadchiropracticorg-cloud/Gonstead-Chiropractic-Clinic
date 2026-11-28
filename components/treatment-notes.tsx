@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { FileText, Plus, Clock, CheckCircle, Edit3, Trash2, Image as ImageIcon, X, Upload, ZoomIn } from 'lucide-react'
 import { useToast } from "@/hooks/use-toast"
 import type { Patient } from '@/lib/data-service'
-import { createClient } from '@supabase/supabase-js'
+import { uploadToFirebaseStorage } from '@/lib/firebase-storage'
 import Image from 'next/image'
 
 interface ImageAttachment {
@@ -60,12 +60,6 @@ export function TreatmentNotes({ patient, onNotesUpdated, isDarkMode = false }: 
   const [viewingNote, setViewingNote] = useState<TreatmentNote | null>(null)
   const [isViewDialogOpen, setIsViewDialogOpen] = useState(false)
   const { toast } = useToast()
-  
-  // Initialize Supabase client
-  const supabase = createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co',
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'placeholder-key'
-  )
 
   // Load notes from localStorage on mount
   useEffect(() => {
@@ -139,37 +133,26 @@ export function TreatmentNotes({ patient, onNotesUpdated, isDarkMode = false }: 
     
     try {
       for (const file of selectedImages) {
-        const fileExt = file.name.split('.').pop()
-        const fileName = `${patient.id}/${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`
-        
-        const { data, error } = await supabase.storage
-          .from('treatment-notes')
-          .upload(fileName, file, {
-            cacheControl: '3600',
-            upsert: false
+        const fileExt = file.name.split('.').pop() || 'png'
+        const fileName = `treatment-notes/${patient.id}/${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`
+
+        try {
+          const { url } = await uploadToFirebaseStorage(file, fileName, file.type)
+          uploadedImages.push({
+            id: `IMG${Date.now()}${Math.random().toString(36).substring(7)}`,
+            url,
+            fileName: file.name,
+            uploadedAt: new Date().toISOString(),
+            size: file.size
           })
-        
-        if (error) {
-          console.error('Upload error:', error)
+        } catch (uploadErr) {
+          console.error('[Firebase Storage] Upload error:', uploadErr)
           toast({
             title: 'Upload failed',
             description: `Failed to upload ${file.name}`,
             variant: 'destructive'
           })
-          continue
         }
-        
-        const { data: { publicUrl } } = supabase.storage
-          .from('treatment-notes')
-          .getPublicUrl(fileName)
-        
-        uploadedImages.push({
-          id: `IMG${Date.now()}${Math.random().toString(36).substring(7)}`,
-          url: publicUrl,
-          fileName: file.name,
-          uploadedAt: new Date().toISOString(),
-          size: file.size
-        })
       }
       
       return uploadedImages

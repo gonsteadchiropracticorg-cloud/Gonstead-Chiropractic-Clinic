@@ -46,7 +46,7 @@ import dynamic from "next/dynamic"
 import { logoutPatient, getPatientAppointmentsFromFirestore } from "@/lib/patient-auth"
 import { updatePatientFirestore, getPrescriptionsFirestore, type Patient } from "@/lib/firebase-db"
 import { doc, updateDoc } from "firebase/firestore"
-import { db } from "@/lib/firebase"
+import { auth, db } from "@/lib/firebase"
 import { AppointmentConfirmation } from "@/components/appointment-confirmation"
 import { checkUpcomingPreAppointmentReminders, type AppointmentReminder } from "@/lib/patient-reminder-service"
 import { registerPatientServiceWorker } from "@/lib/pwa-service-worker"
@@ -158,21 +158,30 @@ export default function PatientPortalPage() {
     }
   }
 
-  // Auth Check & Initial Data Load
+  // Auth Check & Initial Data Load (verifies live Firebase Auth session)
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      registerPatientServiceWorker()
+    if (typeof window === "undefined") return
+    registerPatientServiceWorker()
 
-      const isAuth = localStorage.getItem("patient_authenticated")
-      if (isAuth !== "true") {
+    let cancelled = false
+    const initPortal = async () => {
+      if (auth && typeof auth.authStateReady === "function") {
+        await auth.authStateReady()
+      }
+      if (cancelled) return
+
+      const isAuthFlag = localStorage.getItem("patient_authenticated") === "true"
+      const fbUser = auth?.currentUser
+      if (!isAuthFlag || !fbUser) {
+        localStorage.removeItem("patient_authenticated")
         router.replace("/patient/auth")
         return
       }
 
-      const uName = localStorage.getItem("patient_name") || "Patient"
-      const uEmail = localStorage.getItem("patient_email") || ""
+      const uName = localStorage.getItem("patient_name") || fbUser.displayName || "Patient"
+      const uEmail = fbUser.email || localStorage.getItem("patient_email") || ""
       const uPhone = localStorage.getItem("patient_phone") || ""
-      const uUid = localStorage.getItem("patient_uid") || ""
+      const uUid = fbUser.uid || localStorage.getItem("patient_uid") || ""
       const uId = localStorage.getItem("patient_id") || ""
 
       setPatientName(uName)
@@ -186,6 +195,11 @@ export default function PatientPortalPage() {
       setEditPhone(uPhone)
 
       loadData(uEmail, uPhone, uUid, uName)
+    }
+
+    initPortal()
+    return () => {
+      cancelled = true
     }
   }, [router])
 

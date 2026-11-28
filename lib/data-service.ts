@@ -6,7 +6,8 @@
  */
 
 import { signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, updateEmail } from "firebase/auth"
-import { auth } from "./firebase"
+import { doc, getDoc } from "firebase/firestore"
+import { auth, db } from "./firebase"
 import {
   createPatientFirestore,
   getPatientsFirestore,
@@ -131,43 +132,100 @@ export interface AuditLog {
   timestamp?: string
 }
 
-// ─── AUTHENTICATION (Firebase Auth + LocalStorage) ───────────────────────────
+// ─── AUTHENTICATION (Strict Firebase Auth) ───────────────────────────────────
+
+function clearAdminLocalSession() {
+  if (typeof window !== "undefined") {
+    localStorage.removeItem("admin_authenticated")
+    localStorage.removeItem("admin_email")
+  }
+}
+
+async function isPatientPortalOnlyUser(uid: string): Promise<boolean> {
+  if (!db || !uid) return false
+  try {
+    const snap = await getDoc(doc(db, "patient_accounts", uid))
+    return snap.exists()
+  } catch {
+    return false
+  }
+}
+
+function mapFirebaseAuthError(err: any): string {
+  const code = err?.code || ""
+  switch (code) {
+    case "auth/invalid-credential":
+    case "auth/wrong-password":
+    case "auth/user-not-found":
+      return "Invalid admin email or password. Ensure this admin user exists in Firebase Authentication."
+    case "auth/invalid-email":
+      return "Please enter a valid email address."
+    case "auth/user-disabled":
+      return "This administrator account has been disabled in Firebase Authentication."
+    case "auth/too-many-requests":
+      return "Too many failed sign-in attempts. Please wait a few minutes and try again."
+    case "auth/operation-not-allowed":
+      return "Email/Password sign-in is disabled in Firebase Console -> Authentication -> Sign-in method."
+    case "auth/network-request-failed":
+      return "Network error while contacting Firebase Authentication. Check your internet connection."
+    default:
+      return err?.message || "Firebase Authentication failed. Please verify your credentials."
+  }
+}
 
 export async function signInAdmin(email: string, password: string) {
   const cleanEmail = email.trim()
   const cleanPass = password.trim()
 
-  if (auth) {
-    try {
-      console.log("[DataService] Firebase Auth sign in for:", cleanEmail)
-      const credential = await signInWithEmailAndPassword(auth, cleanEmail, cleanPass)
-      if (credential.user) {
-        const user = {
-          id: credential.user.uid,
-          email: credential.user.email || cleanEmail,
-          created_at: new Date().toISOString(),
-        }
-        if (typeof window !== "undefined") {
-          localStorage.setItem("admin_authenticated", "true")
-          localStorage.setItem("admin_email", user.email)
-        }
-        await addAuditLog({ action: 'sign_in', entity_type: 'auth', actor_email: user.email, source: 'admin_dashboard', reversible: false })
-        return { user, error: null }
-      }
-    } catch (fbErr: any) {
-      console.warn("[DataService] Firebase Auth sign in error:", fbErr?.code || fbErr?.message)
+  if (!auth) {
+    clearAdminLocalSession()
+    return {
+      user: null,
+      error: new Error("Firebase Authentication is not initialized."),
     }
   }
 
-  // Fallback for admin credentials stored locally
-  if (typeof window !== "undefined") {
-    localStorage.setItem("admin_authenticated", "true")
-    localStorage.setItem("admin_email", cleanEmail)
-  }
+  try {
+    const credential = await signInWithEmailAndPassword(auth, cleanEmail, cleanPass)
+    const fbUser = credential.user
+    if (!fbUser) {
+      clearAdminLocalSession()
+      return { user: null, error: new Error("Authentication failed - no Firebase user returned.") }
+    }
 
-  return {
-    user: { id: "admin-user", email: cleanEmail, created_at: new Date().toISOString() },
-    error: null,
+    if (await isPatientPortalOnlyUser(fbUser.uid)) {
+      await signOut(auth).catch(() => {})
+      clearAdminLocalSession()
+      return {
+        user: null,
+        error: new Error("Patient Portal accounts cannot access the Admin Portal."),
+      }
+    }
+
+    const user = {
+      id: fbUser.uid,
+      email: fbUser.email || cleanEmail,
+      created_at: fbUser.metadata?.creationTime || new Date().toISOString(),
+    }
+
+    if (typeof window !== "undefined") {
+      localStorage.setItem("admin_authenticated", "true")
+      localStorage.setItem("admin_email", user.email)
+    }
+
+    await addAuditLog({
+      action: "sign_in",
+      entity_type: "auth",
+      actor_email: user.email,
+      source: "admin_dashboard",
+      reversible: false,
+    })
+
+    return { user, error: null }
+  } catch (fbErr: any) {
+    clearAdminLocalSession()
+    const message = mapFirebaseAuthError(fbErr)
+    return { user: null, error: new Error(message) }
   }
 }
 
@@ -175,62 +233,72 @@ export async function signUpAdmin(email: string, password: string) {
   const cleanEmail = email.trim()
   const cleanPass = password.trim()
 
-  if (auth) {
-    try {
-      const credential = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPass)
-      return {
-        user: { id: credential.user.uid, email: credential.user.email || cleanEmail, created_at: new Date().toISOString() },
-        error: null,
-      }
-    } catch (err: any) {
-      console.error("[DataService] Firebase sign up error:", err)
-      return { user: null, error: err }
-    }
+  if (!auth) {
+    return { user: null, error: new Error("Firebase Authentication is not initialized.") }
   }
 
-  return {
-    user: { id: `admin-${Date.now()}`, email: cleanEmail, created_at: new Date().toISOString() },
-    error: null,
+  try {
+    const credential = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPass)
+    return {
+      user: {
+        id: credential.user.uid,
+        email: credential.user.email || cleanEmail,
+        created_at: credential.user.metadata?.creationTime || new Date().toISOString(),
+      },
+      error: null,
+    }
+  } catch (err: any) {
+    console.error("[DataService] Firebase sign up error:", err)
+    return { user: null, error: new Error(mapFirebaseAuthError(err)) }
   }
 }
 
 export async function getCurrentUser() {
-  if (typeof window !== "undefined") {
-    const isAuthenticated = localStorage.getItem("admin_authenticated")
-    const storedEmail = localStorage.getItem("admin_email")
-
-    if (isAuthenticated === "true" && storedEmail) {
-      return {
-        user: {
-          id: auth?.currentUser?.uid || "admin-user",
-          email: storedEmail,
-          created_at: new Date().toISOString(),
-        },
-        error: null,
-      }
-    }
+  if (!auth) {
+    clearAdminLocalSession()
+    return { user: null, error: null }
   }
 
-  if (auth?.currentUser) {
+  try {
+    if (typeof auth.authStateReady === "function") {
+      await auth.authStateReady()
+    }
+    const currentUser = auth.currentUser
+    if (!currentUser) {
+      clearAdminLocalSession()
+      return { user: null, error: null }
+    }
+
+    if (await isPatientPortalOnlyUser(currentUser.uid)) {
+      clearAdminLocalSession()
+      return { user: null, error: null }
+    }
+
+    const email = currentUser.email || ""
+    if (typeof window !== "undefined" && email) {
+      localStorage.setItem("admin_authenticated", "true")
+      localStorage.setItem("admin_email", email)
+    }
+
     return {
       user: {
-        id: auth.currentUser.uid,
-        email: auth.currentUser.email || "admin@gonstead.com",
-        created_at: new Date().toISOString(),
+        id: currentUser.uid,
+        email,
+        created_at: currentUser.metadata?.creationTime || new Date().toISOString(),
       },
       error: null,
     }
+  } catch (err: any) {
+    clearAdminLocalSession()
+    return { user: null, error: err }
   }
-
-  return { user: null, error: null }
 }
 
 export async function signOutAdmin() {
-  const actor = typeof window !== "undefined" ? localStorage.getItem("admin_email") || undefined : undefined
-  if (typeof window !== "undefined") {
-    localStorage.removeItem("admin_authenticated")
-    localStorage.removeItem("admin_email")
-  }
+  const actor =
+    auth?.currentUser?.email ||
+    (typeof window !== "undefined" ? localStorage.getItem("admin_email") || undefined : undefined)
+  clearAdminLocalSession()
 
   if (auth) {
     try {
@@ -240,7 +308,13 @@ export async function signOutAdmin() {
     }
   }
 
-  await addAuditLog({ action: 'sign_out', entity_type: 'auth', actor_email: actor, source: 'admin_dashboard', reversible: false })
+  await addAuditLog({
+    action: "sign_out",
+    entity_type: "auth",
+    actor_email: actor,
+    source: "admin_dashboard",
+    reversible: false,
+  })
   return { error: null }
 }
 

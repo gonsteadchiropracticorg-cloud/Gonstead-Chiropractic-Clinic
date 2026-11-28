@@ -42,5 +42,17 @@ try {
   console.error("[Firebase] ❌ Firebase initialization error:", error)
 }
 
-export { app, db, auth, storage, analytics }
+export function getSecondaryAuth(): Auth | null {
+  try {
+    if (!firebaseConfig.apiKey || !firebaseConfig.projectId) return null
+    const existing = getApps().find((a) => a.name === "worker-auth")
+    const secondaryApp = existing || initializeApp(firebaseConfig, "worker-auth")
+    return getAuth(secondaryApp)
+  } catch (err) {
+    console.warn("[Firebase] Secondary auth init error:", err)
+    return null
+  }
+}
+
+export { firebaseConfig, app, db, auth, storage, analytics }
 export default app

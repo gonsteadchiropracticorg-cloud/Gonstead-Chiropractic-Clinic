@@ -108,19 +108,7 @@ function PrescriptionPageContent() {
     try {
       console.log("Prescription: Checking authentication...")
 
-      // Check localStorage first to prevent loops
-      const isAuthenticated = localStorage.getItem("admin_authenticated")
-      const storedEmail = localStorage.getItem("admin_email")
-
-      if (isAuthenticated === "true" && storedEmail) {
-        console.log("Prescription: Found localStorage auth, proceeding...")
-        setIsAuthenticated(true)
-        setIsCheckingAuth(false)
-        loadPatientData()
-        return
-      }
-
-      // If no localStorage, check Supabase auth
+      // Verify live Firebase Authentication session
       const { user, error } = await getCurrentUser()
 
       if (error) {
@@ -129,16 +117,12 @@ function PrescriptionPageContent() {
       }
 
       if (!user) {
-        console.log("Prescription: No user found, redirecting to auth")
+        console.log("Prescription: No authenticated Firebase user found, redirecting to auth")
         router.replace("/admin/auth")
         return
       }
 
       console.log("Prescription: User authenticated:", user.email)
-
-      // Store auth in localStorage to prevent future loops
-      localStorage.setItem("admin_authenticated", "true")
-      localStorage.setItem("admin_email", user.email || "")
 
       setIsAuthenticated(true)
       setIsCheckingAuth(false)

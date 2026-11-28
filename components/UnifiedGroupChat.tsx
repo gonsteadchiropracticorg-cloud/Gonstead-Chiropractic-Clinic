@@ -23,7 +23,15 @@ import {
   LogOut,
   Crown
 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import {
+  createStaffChatMessageFirestore,
+  clearAllStaffChatMessagesFirestore,
+  getAllStaffChatMessagesFirestore,
+  subscribeStaffChatMessagesFirestore,
+  updateStaffChatMessageFirestore,
+} from '@/lib/firebase-chat-db'
+import { doc, getDoc } from 'firebase/firestore'
+import { db } from '@/lib/firebase'
 import { useToast } from '@/hooks/use-toast'
 
 interface UnifiedMessage {
@@ -116,21 +124,12 @@ export default function UnifiedGroupChat({
   // Load messages from database
   const loadMessagesFromDB = useCallback(async () => {
     try {
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .select('*')
-        .eq('is_deleted', false)
-        .order('created_at', { ascending: true })
-
-      if (error) throw error
-
-      if (data) {
-        setMessages(data)
-        saveToLocalStorage(data)
-      }
+      const data = await getAllStaffChatMessagesFirestore()
+      const active = data.filter((m) => !m.is_deleted) as unknown as UnifiedMessage[]
+      setMessages(active)
+      saveToLocalStorage(active)
     } catch (error: any) {
-      const msg = error?.message || ""
-      if (msg) console.warn('Note loading messages from DB:', msg)
+      console.warn('[Firestore Chat] Error loading messages:', error?.message || error)
       loadFromLocalStorage()
     }
   }, [loadFromLocalStorage, saveToLocalStorage])
@@ -138,29 +137,13 @@ export default function UnifiedGroupChat({
   // Load group settings
   const loadSettings = useCallback(async () => {
     try {
-      const { data, error } = await supabase
-        .from('group_chat_settings')
-        .select('*')
-
-      if (error) throw error
-
-      if (data) {
-        const settingsObj: any = {}
-        data.forEach(setting => {
-          // Convert string values to appropriate types
-          if (setting.setting_key === 'allow_staff_messages' || setting.setting_key === 'auto_clear_enabled') {
-            settingsObj[setting.setting_key] = setting.setting_value === 'true'
-          } else if (setting.setting_key === 'message_retention_days') {
-            settingsObj[setting.setting_key] = parseInt(setting.setting_value) || 30
-          } else {
-            settingsObj[setting.setting_key] = setting.setting_value
-          }
-        })
-        setSettings(settingsObj)
+      if (db) {
+        const snap = await getDoc(doc(db, 'clinic_settings', 'group_chat_settings'))
+        if (snap.exists()) {
+          setSettings(snap.data() as GroupSettings)
+          return
+        }
       }
-    } catch (error) {
-      console.error('Error loading settings:', error)
-      // Use default settings if loading fails
       setSettings({
         group_name: 'Medical Team Communication',
         allow_staff_messages: true,
@@ -169,6 +152,8 @@ export default function UnifiedGroupChat({
         last_cleared_by: 'none',
         last_cleared_at: 'never'
       })
+    } catch (error) {
+      console.error('Error loading settings:', error)
     }
   }, [])
 
@@ -176,7 +161,6 @@ export default function UnifiedGroupChat({
   const sendMessage = useCallback(async () => {
     if (!newMessage.trim() || isLoading) return
 
-    // Check if staff messages are allowed
     if (currentUserRole === 'staff' && !settings.allow_staff_messages) {
       toast({
         title: "Message Not Sent",
@@ -190,13 +174,12 @@ export default function UnifiedGroupChat({
     setNewMessage('')
     setIsLoading(true)
 
-    // Create message object
-    const messageObj: Partial<UnifiedMessage> = {
+    const messageObj = {
       sender_id: currentUserId,
       sender_name: currentUserName,
       sender_role: currentUserRole,
       message: messageText,
-      message_type: 'text',
+      message_type: 'text' as const,
       read: false,
       delivered: true,
       delivered_at: new Date().toISOString(),
@@ -204,37 +187,21 @@ export default function UnifiedGroupChat({
     }
 
     try {
-      // Save to database
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .insert(messageObj)
-        .select()
-        .single()
-
-      if (error) throw error
-
-      if (data) {
-        // Update local state immediately for fast response
-        setMessages(prev => [...prev, data])
-        saveToLocalStorage([...messages, data])
-        
-        // Scroll to bottom
-        setTimeout(() => {
-          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-        }, 100)
-      }
+      const created = await createStaffChatMessageFirestore(messageObj)
+      const data = created as unknown as UnifiedMessage
+      setMessages(prev => (prev.some(m => m.id === data.id) ? prev : [...prev, data]))
+      setTimeout(() => {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+      }, 100)
     } catch (error) {
       console.error('Error sending message:', error)
-      
-      // Fallback: Save locally only
       const localMessage: UnifiedMessage = {
         ...(messageObj as any),
         id: `local_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
+        edited: false,
       }
-      
       setMessages(prev => [...prev, localMessage])
       saveToLocalStorage([...messages, localMessage])
-      
       toast({
         title: "Message Saved Locally",
         description: "Will sync when connection is restored",
@@ -257,21 +224,13 @@ export default function UnifiedGroupChat({
     }
 
     try {
-      const { error } = await supabase.rpc('delete_message', {
-        message_id: messageId,
-        admin_id: currentUserId
+      await updateStaffChatMessageFirestore(messageId, {
+        is_deleted: true,
+        deleted_by: currentUserId,
+        deleted_at: new Date().toISOString()
       })
 
-      if (error) throw error
-
-      // Update local state
-      setMessages(prev => prev.map(msg => 
-        msg.id === messageId 
-          ? { ...msg, is_deleted: true, deleted_by: currentUserId, deleted_at: new Date().toISOString() }
-          : msg
-      ))
-      
-      // Remove from local storage
+      setMessages(prev => prev.filter(msg => msg.id !== messageId))
       const updatedMessages = messages.filter(msg => msg.id !== messageId)
       saveToLocalStorage(updatedMessages)
 
@@ -305,16 +264,9 @@ export default function UnifiedGroupChat({
     }
 
     try {
-      const { error } = await supabase.rpc('clear_all_messages', {
-        admin_id: currentUserId
-      })
-
-      if (error) throw error
-
-      // Clear local state
+      await clearAllStaffChatMessagesFirestore()
       setMessages([])
       saveToLocalStorage([])
-
       toast({
         title: "Chat Cleared",
         description: "All messages have been removed"
@@ -327,67 +279,20 @@ export default function UnifiedGroupChat({
         variant: "destructive"
       })
     }
-  }, [currentUserRole, currentUserId, saveToLocalStorage, toast])
+  }, [currentUserRole, saveToLocalStorage, toast])
 
-  // Real-time subscription
+  // Real-time Firestore subscription
   useEffect(() => {
     if (!isOpen) return
 
-    const channel = supabase
-      .channel('unified_group_chat')
-      .on('postgres_changes', 
-        { 
-          event: 'INSERT', 
-          schema: 'public', 
-          table: 'chat_messages',
-          filter: `is_deleted=eq.false`
-        }, 
-        (payload) => {
-          const newMessage = payload.new as UnifiedMessage
-          setMessages(prev => {
-            const updated = [...prev, newMessage]
-            saveToLocalStorage(updated)
-            return updated
-          })
-          
-          // Scroll to bottom for new messages
-          setTimeout(() => {
-            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-          }, 100)
-        }
-      )
-      .on('postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'chat_messages'
-        },
-        (payload) => {
-          const updatedMessage = payload.new as UnifiedMessage
-          
-          if (updatedMessage.is_deleted) {
-            // Message was deleted
-            setMessages(prev => {
-              const filtered = prev.filter(msg => msg.id !== updatedMessage.id)
-              saveToLocalStorage(filtered)
-              return filtered
-            })
-          } else {
-            // Message was updated
-            setMessages(prev => {
-              const updated = prev.map(msg => 
-                msg.id === updatedMessage.id ? updatedMessage : msg
-              )
-              saveToLocalStorage(updated)
-              return updated
-            })
-          }
-        }
-      )
-      .subscribe()
+    const unsubscribe = subscribeStaffChatMessagesFirestore((allMsgs) => {
+      const active = allMsgs.filter((m) => !m.is_deleted) as unknown as UnifiedMessage[]
+      setMessages(active)
+      saveToLocalStorage(active)
+    })
 
     return () => {
-      supabase.removeChannel(channel)
+      unsubscribe()
     }
   }, [isOpen, saveToLocalStorage])
 

@@ -312,13 +312,13 @@ export default function StaffDashboard() {
     try {
       console.log('Staff Dashboard: Loading patient data...')
       
-      // Load from Supabase (real data)
-      const { data: supabasePatients, error } = await getPatients()
+      // Load from Firebase Firestore (real data)
+      const { data: firestorePatients, error } = await getPatients()
       if (error) {
-        console.error('Staff Dashboard: Error loading Supabase patients:', error)
+        console.error('Staff Dashboard: Error loading Firestore patients:', error)
       }
-      const realPatients = supabasePatients || []
-      console.log('Staff Dashboard: Loaded Supabase patients:', realPatients.length)
+      const realPatients = firestorePatients || []
+      console.log('Staff Dashboard: Loaded Firestore patients:', realPatients.length)
       
       // Include admin-managed patients from localStorage as a fallback (when DB is unavailable)
       const localStoragePatients: Patient[] = (() => {
@@ -331,10 +331,10 @@ export default function StaffDashboard() {
         }
       })()
 
-      // Filter Supabase patients to admin-managed only (treat missing booking_source as admin-created)
+      // Filter Firestore patients to admin-managed only (treat missing booking_source as admin-created)
       const adminDbPatients = (realPatients as any[]).filter((p: any) => !p.booking_source || p.booking_source === 'admin_dashboard')
 
-      // Merge (prefer Supabase over localStorage on ID conflicts)
+      // Merge (prefer Firestore over localStorage on ID conflicts)
       const mergedMap = new Map<string, Patient>()
       adminDbPatients.forEach(p => mergedMap.set(p.id, p))
       localStoragePatients.forEach(p => { if (!mergedMap.has(p.id)) mergedMap.set(p.id, p) })

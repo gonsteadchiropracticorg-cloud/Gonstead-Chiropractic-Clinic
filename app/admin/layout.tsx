@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { AdminAutoSidebar } from "@/components/AdminAutoSidebar"
+import { getCurrentUser } from "@/lib/data-service"
 
 export default function AdminLayout({
   children,
@@ -11,22 +12,17 @@ export default function AdminLayout({
 }) {
   const pathname = usePathname()
   const router = useRouter()
-  const [isAuth, setIsAuth] = useState<boolean | null>(() => {
-    if (typeof window !== "undefined") {
-      const authenticated = localStorage.getItem("admin_authenticated") === "true"
-      const adminEmail = localStorage.getItem("admin_email")
-      return Boolean(authenticated && adminEmail)
-    }
-    return null
-  })
 
   const isAuthPage = pathname === "/admin/auth" || 
                      pathname === "/staff-login" || 
                      pathname?.includes("/auth") || 
                      pathname?.includes("/login")
 
+  const [isAuth, setIsAuth] = useState<boolean | null>(isAuthPage ? false : null)
+
   useEffect(() => {
     if (typeof window === "undefined") return
+    let cancelled = false
 
     // Allow auth pages immediately
     if (isAuthPage) {
@@ -34,15 +30,20 @@ export default function AdminLayout({
       return
     }
 
-    // Verify admin authentication flag
-    const authenticated = localStorage.getItem("admin_authenticated") === "true"
-    const adminEmail = localStorage.getItem("admin_email")
+    const verifySession = async () => {
+      const { user } = await getCurrentUser()
+      if (cancelled) return
+      if (!user) {
+        setIsAuth(false)
+        router.replace("/admin/auth")
+      } else {
+        setIsAuth(true)
+      }
+    }
 
-    if (!authenticated || !adminEmail) {
-      setIsAuth(false)
-      router.replace("/admin/auth")
-    } else {
-      setIsAuth(true)
+    verifySession()
+    return () => {
+      cancelled = true
     }
   }, [pathname, isAuthPage, router])
 
@@ -62,7 +63,7 @@ export default function AdminLayout({
   return (
     <div className="relative min-h-screen bg-slate-50 dark:bg-gray-950 overflow-x-hidden">
       {!isAuthPage && isAuth && <AdminAutoSidebar />}
-      <div className={`transition-all duration-300 ${isAuthPage || !isAuth ? "pl-0" : "pl-0 md:pl-16"} max-w-full overflow-x-hidden`}>
+      <div className={`transition-all duration-300 ${isAuthPage || !isAuth ? "pl-0" : "pl-0 md:pl-20"} max-w-full overflow-x-hidden`}>
         {children}
       </div>
     </div>

@@ -120,38 +120,14 @@ function MoneyManagementContent() {
   useEffect(() => {
     const checkAuth = async () => {
       try {
-        // 1) Check localStorage flags first (set by admin auth flow)
-        const isAuthenticatedLocal = typeof window !== 'undefined' ? localStorage.getItem("admin_authenticated") : null
-        const storedEmail = typeof window !== 'undefined' ? localStorage.getItem("admin_email") : null
-
-        if (isAuthenticatedLocal === "true" && storedEmail) {
-          setIsAuthenticated(true)
-          setIsCheckingAuth(false)
-          return
-        }
-
-        // 2) Fallback to Supabase current user
+        // Check live Firebase Authentication session
         const { user } = await getCurrentUser()
-        const adminEmails = [
-          "bashirahmad123.org@gmail.com",
-          "bashirahmad123.org@gmail.com", // ensure lowercase match
-          "admin@gonsteadchiropractic.com",
-          "dr.bashir@gonsteadchiropractic.com",
-        ]
-
-        const email = (user?.email || "").toLowerCase()
-        if (!user || !adminEmails.includes(email)) {
+        if (!user) {
           console.warn("MoneyManagement: unauthorized access, redirecting to /admin/auth")
           setIsAuthenticated(false)
           setIsCheckingAuth(false)
           router.replace("/admin/auth")
           return
-        }
-
-        // Store auth flags for future navigations (same as other admin pages)
-        if (typeof window !== 'undefined') {
-          localStorage.setItem("admin_authenticated", "true")
-          localStorage.setItem("admin_email", user.email || "")
         }
 
         setIsAuthenticated(true)
@@ -167,7 +143,7 @@ function MoneyManagementContent() {
     checkAuth()
   }, [router])
 
-  // Load records from Supabase payment_records as primary source (with localStorage fallback + backfill)
+  // Load records from Firebase Firestore payment_records as primary source (with localStorage fallback + backfill)
   useEffect(() => {
     if (!isAuthenticated) return
 
@@ -185,7 +161,7 @@ function MoneyManagementContent() {
           console.error("MoneyManagement: failed to read money_records from localStorage", error)
         }
 
-        // 2) Try to load from Supabase payment_records
+        // 2) Try to load from Firestore payment_records via API
         // Load from backend API
         const res = await fetch('/api/payments', { method: 'GET' })
         if (!res.ok) {
@@ -291,26 +267,25 @@ function MoneyManagementContent() {
     }
   }
 
-  // Map UI payment record to Supabase payment_records row
+  // Map UI payment record to Firestore payment_records row
   const mapToPaymentRecordRow = (record: PaymentRecord) => {
-    // Map our simplified status to Supabase status enum
     const statusMap: Record<string, string> = {
       completed: 'completed',
       pending: 'pending',
       refunded: 'refunded',
     }
 
-    const supabaseStatus = statusMap[record.status] || 'completed'
+    const firestoreStatus = statusMap[record.status] || 'completed'
 
     return {
-      // id is auto-generated UUID by Supabase; we use our MR-* id as business transaction_id
+      // transaction_id maps our MR-* id cleanly in Firestore payment_records
       patient_id: null,
       appointment_id: null,
       transaction_type: 'payment' as const,
       payment_method: record.paymentMethod,
       amount: record.amount,
       currency: 'PKR',
-      status: supabaseStatus,
+      status: firestoreStatus,
       transaction_id: record.id,
       reference_number: null,
       payment_date: record.date ? new Date(record.date) : new Date(),
@@ -1144,7 +1119,7 @@ function MoneyManagementContent() {
         <CardContent className="p-0 sm:p-2 md:p-4">
           {isLoadingRecords ? (
             <div className="text-center py-12">
-              <div className="text-lg font-medium text-[#0d5c75]">Loading payment records from Supabase...</div>
+              <div className="text-lg font-medium text-[#0d5c75]">Loading payment records from Firebase...</div>
               <p className="text-gray-500 mt-2">Please wait a moment.</p>
             </div>
           ) : filteredRecords.length === 0 ? (

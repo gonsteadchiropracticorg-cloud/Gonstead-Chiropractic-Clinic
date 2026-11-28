@@ -11,8 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Eye, EyeOff, Shield, Lock, User, AlertCircle, Wifi, WifiOff } from "lucide-react"
 import { useToast } from "@/hooks/use-toast"
-import { signInAdmin } from "@/lib/data-service"
-import { getCurrentUser } from "@/lib/data-service"
+import { signInAdmin, getCurrentUser, resetStaffPassword } from "@/lib/data-service"
 import Image from "next/image"
 
 export default function AdminAuth() {
@@ -40,27 +39,17 @@ export default function AdminAuth() {
         setConnectionStatus("offline")
       }
 
-      // Check existing authentication
-      const isAuthenticated = localStorage.getItem("admin_authenticated")
-      const storedEmail = localStorage.getItem("admin_email")
-
-      if (isAuthenticated === "true" && storedEmail) {
-        console.log("Auth: Found existing authentication, redirecting...")
-        router.replace("/admin/dashboard")
-        return
-      }
-
-      // Try to get current user
+      // Check Firebase Authentication session directly (never trust localStorage alone)
       const { user } = await getCurrentUser()
       if (user) {
-        console.log("Auth: User already authenticated, redirecting...")
-        localStorage.setItem("admin_authenticated", "true")
-        localStorage.setItem("admin_email", user.email || "")
+        console.log("Auth: Firebase session active, redirecting...")
         router.replace("/admin/dashboard")
         return
       }
 
-      console.log("Auth: No existing authentication found")
+      localStorage.removeItem("admin_authenticated")
+      localStorage.removeItem("admin_email")
+      console.log("Auth: No active Firebase authentication session found")
     } catch (error) {
       console.error("Auth: Error checking existing auth:", error)
       setConnectionStatus("offline")
@@ -130,8 +119,7 @@ export default function AdminAuth() {
 
   const handleOfflineAuth = () => {
     try {
-      // Offline authentication has been disabled for security.
-      // All admin access must go through proper Supabase authentication.
+      // All admin access must go through Firebase Authentication.
       setError("Offline access is not available. Please check your internet connection and try again.")
     } catch (error) {
       console.error("Offline auth error:", error)
@@ -270,6 +258,31 @@ export default function AdminAuth() {
                 </div>
               )}
             </Button>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!email.trim()) {
+                    setError("Enter your Admin Email Address first, then click Forgot Password.")
+                    return
+                  }
+                  const res = await resetStaffPassword(email.trim())
+                  if (res.error) {
+                    setError(res.error.message || "Could not send password reset email.")
+                  } else {
+                    setError("")
+                    toast({
+                      title: "Password Reset Email Sent",
+                      description: `If ${email.trim()} is registered in Firebase Authentication, check your inbox.`,
+                    })
+                  }
+                }}
+                className="text-[11px] font-medium text-[#0d5c75] hover:text-[#2a9d8f] underline-offset-2 hover:underline"
+              >
+                Forgot Password? Send Firebase Reset Email
+              </button>
+            </div>
           </form>
 
           <div className="pt-2 text-center text-[11px] text-gray-500 border-t border-gray-100 space-y-0.5">
