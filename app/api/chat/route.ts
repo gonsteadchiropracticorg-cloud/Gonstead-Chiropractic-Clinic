@@ -235,11 +235,52 @@ Security Rules:
       content: sanitize(String(m.text || ''))
     }))
 
-    // We still build the structured context above for future providers,
-    // but the current implementation answers ONLY from the approved
-    // clinic website knowledge base. No external AI calls are required
-    // for the chatbot to function.
+    // Try Groq AI first, fall back to local knowledge base
+    // Key resolved from: GROQ_API_KEY env → NEXT_PUBLIC_GROQ_API_KEY env → lib/ai-config.ts fallback
+    const { getGroqApiKey } = await import('@/lib/ai-config')
+    const GROQ_KEY = process.env.GROQ_API_KEY?.trim() ||
+                     process.env.NEXT_PUBLIC_GROQ_API_KEY?.trim() ||
+                     getGroqApiKey()
+    const GROQ_MODEL = process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-20b'
 
+    try {
+      const groqMessages = [
+        { role: 'system', content: systemPrompt },
+        ...lastMessages,
+        { role: 'user', content: message },
+      ]
+
+      const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${GROQ_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: GROQ_MODEL,
+          messages: groqMessages,
+          max_tokens: 512,
+          temperature: 0.6,
+        }),
+        signal: AbortSignal.timeout(12000), // 12s timeout
+      })
+
+      if (groqRes.ok) {
+        const groqData = await groqRes.json()
+        const aiText = groqData?.choices?.[0]?.message?.content?.trim()
+        if (aiText) {
+          return NextResponse.json({ text: aiText, source: 'groq' }, {
+            headers: { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' }
+          })
+        }
+      }
+      // Log non-200 for debugging
+      console.warn('[/api/chat] Groq returned', groqRes.status, '— falling back to local KB')
+    } catch (groqErr) {
+      console.warn('[/api/chat] Groq call failed:', groqErr instanceof Error ? groqErr.message : groqErr)
+    }
+
+    // Fallback: local site knowledge base
     const siteAnswer = answerFromSiteKnowledge(message)
 
     if (!siteAnswer) {
@@ -250,7 +291,7 @@ Security Rules:
       } })
     }
 
-    return NextResponse.json({ text: siteAnswer.text }, { headers: {
+    return NextResponse.json({ text: siteAnswer.text, source: 'kb' }, { headers: {
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-store'
     } })

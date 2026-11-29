@@ -279,7 +279,7 @@ The JSON must follow this exact schema:
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
-          model: 'openai/gpt-oss-120b',
+          model: 'openai/gpt-oss-20b',
           messages: [
             {
               role: 'system',
