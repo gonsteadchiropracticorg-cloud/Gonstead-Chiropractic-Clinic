@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from "framer-motion"
 import { registerPatient } from "@/lib/patient-auth"
 import { createPatientFirestore, upsertAppointmentQueueFirestore } from "@/lib/firebase-db"
 import { getGroqApiKey } from "@/lib/ai-config"
+import { getClientAuthHeaders } from "@/lib/firebase"
 import {
   Mic,
   MicOff,
@@ -719,9 +720,10 @@ export function SystemAutomationCopilot() {
             const controller = new AbortController()
             const timeoutId = setTimeout(() => controller.abort(), 2500)
 
+            const authHeaders = await getClientAuthHeaders()
             const res = await fetch("/api/appointments", {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers: authHeaders,
               body: JSON.stringify({
                 name: cleanName,
                 phone: phone,
@@ -1050,6 +1052,10 @@ Respond ONLY with valid JSON with format:
     }
   }
 
+  if (!pos) {
+    return null
+  }
+
   return (
     <div>
       {/* Light Transparent Futuristic Automation Orb - Freely Draggable Across Cursor (Desktop) & Finger Touch (Mobile) */}
@@ -1062,8 +1068,8 @@ Respond ONLY with valid JSON with format:
         onClick={handleToggleOpen}
         style={{
           position: "fixed",
-          left: pos?.x ?? (isPatientPortal ? 24 : Math.max(12, typeof window !== "undefined" ? window.innerWidth - 72 : 24)),
-          top: pos?.y ?? (typeof window !== "undefined" ? Math.max(12, window.innerHeight - 84) : 80),
+          left: pos.x,
+          top: pos.y,
           zIndex: 99996,
         }}
         className="touch-none select-none cursor-pointer transition-shadow"

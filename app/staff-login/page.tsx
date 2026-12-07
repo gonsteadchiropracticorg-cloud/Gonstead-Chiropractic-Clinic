@@ -13,11 +13,12 @@ export default function StaffLoginPage() {
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
   const [isChecking, setIsChecking] = useState(true)
-  const [currentTime, setCurrentTime] = useState(new Date())
+  const [currentTime, setCurrentTime] = useState<Date | null>(null)
   const deviceSecurity = new DeviceSecurityService()
 
   // Update current time every second for live clock display
   useEffect(() => {
+    setCurrentTime(new Date())
     const timer = setInterval(() => setCurrentTime(new Date()), 1000)
     return () => clearInterval(timer)
   }, [])
@@ -197,15 +198,15 @@ export default function StaffLoginPage() {
               <div className="flex items-end justify-between sm:justify-end gap-4 sm:gap-6 text-right">
                 <div className="leading-tight">
                   <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">Day</p>
-                  <p className="font-semibold text-slate-900">{formatDay(currentTime)}</p>
+                  <p className="font-semibold text-slate-900">{currentTime ? formatDay(currentTime) : '--'}</p>
                 </div>
                 <div className="leading-tight hidden xs:block">
                   <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">Date</p>
-                  <p className="font-semibold text-slate-900">{formatDate(currentTime)}</p>
+                  <p className="font-semibold text-slate-900">{currentTime ? formatDate(currentTime) : '--'}</p>
                 </div>
                 <div className="leading-tight">
                   <p className="text-[10px] uppercase tracking-[0.16em] text-slate-500">Time</p>
-                  <p className="font-semibold text-slate-900 tabular-nums">{formatTime(currentTime)}</p>
+                  <p className="font-semibold text-slate-900 tabular-nums">{currentTime ? formatTime(currentTime) : '--:--:--'}</p>
                 </div>
               </div>
             </div>

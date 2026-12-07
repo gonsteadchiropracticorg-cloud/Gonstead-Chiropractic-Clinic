@@ -136,7 +136,7 @@ const sidebarItems: MenuItem[] = [
 export default function AdminSidebar({ isOpen, onClose, currentPath }: AdminSidebarProps) {
   const router = useRouter()
   const [expandedItems, setExpandedItems] = useState<Set<string>>(new Set())
-  const [currentTime, setCurrentTime] = useState(new Date())
+  const [currentTime, setCurrentTime] = useState<Date | null>(null)
   const [mounted, setMounted] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
   const [isMobile, setIsMobile] = useState(false)
@@ -342,8 +342,8 @@ export default function AdminSidebar({ isOpen, onClose, currentPath }: AdminSide
               <div className="flex items-center justify-between text-[10px] sm:text-xs text-white/70">
                 <span className="flex items-center gap-1">
                   <Clock className="h-3 w-3" />
-                  <span className="hidden xs:inline">{currentTime.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</span>
-                  <span className="xs:hidden">{currentTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>
+                  <span className="hidden xs:inline">{currentTime ? currentTime.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }) : '--:--'}</span>
+                  <span className="xs:hidden">{currentTime ? currentTime.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '--:--'}</span>
                 </span>
                 <span className="bg-green-500/30 px-2 py-0.5 sm:py-1 rounded-full text-green-100 font-medium">
                   Online

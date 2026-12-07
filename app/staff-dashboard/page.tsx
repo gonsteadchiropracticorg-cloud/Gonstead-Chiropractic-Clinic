@@ -66,7 +66,7 @@ export default function StaffDashboard() {
   const [credentials, setCredentials] = useState({ username: '', password: '' })
   const [showPassword, setShowPassword] = useState(false)
   const [authLoading, setAuthLoading] = useState(false)
-  const [currentTime, setCurrentTime] = useState(new Date())
+  const [currentTime, setCurrentTime] = useState<Date | null>(null)
   
   // Dashboard states
   const [patients, setPatients] = useState<Patient[]>([])
@@ -244,6 +244,7 @@ export default function StaffDashboard() {
         }
       }
 
+      if (!currentTime) return
       const weekday = currentTime
         .toLocaleDateString('en-US', { weekday: 'long' })
         .toLowerCase() // e.g. 'monday'
@@ -261,11 +262,11 @@ export default function StaffDashboard() {
       console.warn('Failed to read operating_hours from localStorage:', e)
       setTodayHours(null)
     }
-  }, [currentTime.toDateString()])
+  }, [currentTime ? currentTime.toDateString() : ''])
 
   // Recompute clinic open/closed status whenever time or hours change
   useEffect(() => {
-    if (!todayHours) {
+    if (!currentTime || !todayHours) {
       setClinicStatus('unknown')
       return
     }
@@ -622,10 +623,10 @@ const handleStaffLogin = async (e: React.FormEvent) => {
                 </div>
                 <div className="flex flex-col items-center text-center gap-1">
                   <p className="text-sm sm:text-base font-semibold text-slate-900">
-                    {formatDate(currentTime)}
+                    {currentTime ? formatDate(currentTime) : '--'}
                   </p>
                   <p className="text-sm sm:text-base font-semibold text-slate-900 tabular-nums">
-                    {formatTime12Hour(currentTime)}
+                    {currentTime ? formatTime12Hour(currentTime) : '--:--:--'}
                   </p>
                 </div>
               </div>

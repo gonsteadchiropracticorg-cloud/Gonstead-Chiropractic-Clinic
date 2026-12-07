@@ -1,5 +1,9 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { createPatientFirestore, getPatientsFirestore, upsertAppointmentQueueFirestore } from "@/lib/firebase-db"
+import {
+  extractBearerToken,
+  listFirestoreCollectionWithToken,
+  writeFirestoreDocWithToken,
+} from "@/lib/firestore-rest"
 
 // Business hours constants
 const BUSINESS_HOURS_START = 9 // 9:00 AM
@@ -23,20 +27,24 @@ const mockAppointments: Array<{
   { id: "4", datetime: "2025-07-23T15:30:00", duration: 60, patientName: "Aisha Malik", phone: "03335678901" },
 ]
 
-// Function to get all appointments from Firestore
-async function getAllAppointments() {
+// Function to get all appointments from Firestore (when caller provides a Firebase ID token)
+async function getAllAppointments(idToken?: string | null) {
   try {
-    const fsPatients = await getPatientsFirestore()
-    
-    // Convert Firestore patient data to appointment format
-    const firestoreAppointments = fsPatients.map(patient => ({
-      id: patient.id,
-      datetime: patient.appointment_date,
-      duration: 60, // Default duration
-      patientName: patient.name,
-      phone: patient.phone
-    }))
-    
+    if (!idToken) {
+      return mockAppointments
+    }
+
+    const docs = await listFirestoreCollectionWithToken("patients", idToken)
+    const firestoreAppointments = docs
+      .filter((d) => d.data?.appointment_date || d.data?.appointmentDate)
+      .map((d) => ({
+        id: d.id,
+        datetime: String(d.data.appointment_date || d.data.appointmentDate),
+        duration: 60,
+        patientName: String(d.data.name || d.data.patient_name || "Unnamed Patient"),
+        phone: String(d.data.phone || ""),
+      }))
+
     return [...firestoreAppointments, ...mockAppointments]
   } catch (error) {
     console.error('Error in getAllAppointments:', error)
@@ -238,51 +246,59 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Save to Firestore database (guarded by strict 3-second serverless timeout)
-    let newPatient: any = null
-    try {
-      newPatient = await Promise.race([
-        createPatientFirestore({
-          name: appointmentData.name,
-          phone: appointmentData.phone,
-          email: appointmentData.email || undefined,
-          session_type: appointmentData.session_type || 'in_clinic',
-          appointment_date: appointmentData.appointment_date,
-          status: 'pending',
-          urgency: appointmentData.urgency || 'normal',
-          payment_method: appointmentData.payment_method || 'cash',
-          notes: appointmentData.notes || '',
-          sessions_completed: 0,
-          total_sessions: 8,
-        }),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000))
-      ])
-    } catch (dbErr) {
-      console.warn("Firestore save timeout/error in /api/appointments:", dbErr)
-    }
+    const idToken = extractBearerToken(request.headers.get("authorization"))
+    const appointmentId = `apt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const nowIso = new Date().toISOString()
+    let persistedToFirestore = false
 
-    const appointmentId = newPatient?.id || `apt_${Date.now()}`
+    // Persist to Firestore via authenticated REST API when caller provides a Firebase ID token
+    if (idToken) {
+      const patientPayload: Record<string, unknown> = {
+        id: appointmentId,
+        name: appointmentData.name,
+        patient_name: appointmentData.name,
+        full_name: appointmentData.name,
+        phone: appointmentData.phone,
+        email: appointmentData.email || undefined,
+        session_type: appointmentData.session_type || "in_clinic",
+        appointment_date: appointmentData.appointment_date,
+        status: "pending",
+        urgency: appointmentData.urgency || "normal",
+        payment_method: appointmentData.payment_method || "cash",
+        notes: appointmentData.notes || "",
+        sessions_completed: 0,
+        total_sessions: 8,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }
 
-    // Mirror the booking into the live queue in Firestore (guarded timeout)
-    if (newPatient) {
-      try {
-        await Promise.race([
-          upsertAppointmentQueueFirestore({
+      const patientWrite = await writeFirestoreDocWithToken(
+        "patients",
+        appointmentId,
+        patientPayload,
+        idToken
+      )
+
+      if (patientWrite.ok) {
+        persistedToFirestore = true
+        await writeFirestoreDocWithToken(
+          "appointment_queue",
+          appointmentId,
+          {
             appointment_id: appointmentId,
             patient_id: appointmentId,
             patient_name: appointmentData.name,
             patient_phone: appointmentData.phone,
             appointment_date: appointmentData.appointment_date,
-            status: 'scheduled',
-          }),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500))
-        ])
-      } catch (queueError) {
-        console.warn('⚠️ Failed to create appointment queue row:', queueError)
+            status: "scheduled",
+            updated_at: nowIso,
+          },
+          idToken
+        )
       }
     }
 
-    // Add to mock database for backward compatibility
+    // Add to in-memory schedule cache for immediate slot conflict checks
     mockAppointments.push({
       id: appointmentId,
       datetime: appointmentData.appointment_date,
@@ -310,6 +326,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       success: true,
       id: appointmentId,
+      persistedToFirestore,
       message: "Appointment booked successfully with smart scheduling validation",
       appointmentDetails: {
         id: appointmentId,
@@ -362,14 +379,15 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const date = searchParams.get('date')
+    const idToken = extractBearerToken(request.headers.get("authorization"))
     
-    // Get all appointments (Firestore + mock)
-    const allAppointments = await getAllAppointments()
+    // Get all appointments (Firestore when authenticated + schedule cache)
+    const allAppointments = await getAllAppointments(idToken)
     
     // If date is provided, return available slots for that date
     if (date) {
-      const availableSlots = await getAvailableSlotsAsync(date)
-      const bookedSlots = await getBookedSlotsAsync(date)
+      const availableSlots = await getAvailableSlotsAsync(date, idToken)
+      const bookedSlots = await getBookedSlotsAsync(date, idToken)
       return NextResponse.json({
         success: true,
         date: date,
@@ -465,7 +483,7 @@ function formatTimeDisplay(hour: number, minute: number): string {
 }
 
 // Async helper function to get available slots for a specific date
-async function getAvailableSlotsAsync(dateStr: string): Promise<Array<{ time: string; datetime: string; available: boolean }>> {
+async function getAvailableSlotsAsync(dateStr: string, idToken?: string | null): Promise<Array<{ time: string; datetime: string; available: boolean }>> {
   const date = new Date(dateStr)
   const slots: Array<{ time: string; datetime: string; available: boolean }> = []
   
@@ -475,7 +493,7 @@ async function getAvailableSlotsAsync(dateStr: string): Promise<Array<{ time: st
   }
   
   // Get all appointments to check conflicts
-  const allAppointments = await getAllAppointments()
+  const allAppointments = await getAllAppointments(idToken)
   const dateString = date.toISOString().split('T')[0]
   
   for (let hour = BUSINESS_HOURS_START; hour < BUSINESS_HOURS_END; hour++) {
@@ -503,11 +521,11 @@ async function getAvailableSlotsAsync(dateStr: string): Promise<Array<{ time: st
 }
 
 // Async helper function to get booked slots for a specific date
-async function getBookedSlotsAsync(dateStr: string): Promise<Array<{ time: string; datetime: string; patientName: string }>> {
+async function getBookedSlotsAsync(dateStr: string, idToken?: string | null): Promise<Array<{ time: string; datetime: string; patientName: string }>> {
   const date = new Date(dateStr)
   const dateString = date.toISOString().split('T')[0]
   
-  const allAppointments = await getAllAppointments()
+  const allAppointments = await getAllAppointments(idToken)
   
   return allAppointments
     .filter(appointment => appointment.datetime.startsWith(dateString))

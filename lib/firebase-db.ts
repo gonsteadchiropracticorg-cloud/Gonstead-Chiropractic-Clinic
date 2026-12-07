@@ -19,7 +19,7 @@ import {
   Timestamp,
   type Unsubscribe,
 } from "firebase/firestore"
-import { db } from "./firebase"
+import { auth, db } from "./firebase"
 
 export interface Patient {
   id: string
@@ -114,6 +114,24 @@ function stripUndefined(obj: Record<string, any>): Record<string, any> {
   return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined))
 }
 
+async function hasAuthenticatedFirestoreSession(): Promise<boolean> {
+  if (!auth) return false
+  if (typeof window === "undefined") {
+    return Boolean(auth.currentUser)
+  }
+  try {
+    if (typeof (auth as any).authStateReady === "function") {
+      await Promise.race([
+        (auth as any).authStateReady(),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ])
+    }
+  } catch {
+    // Ignore auth readiness timeout
+  }
+  return Boolean(auth.currentUser)
+}
+
 // ─── PATIENTS ─────────────────────────────────────────────────────────────────
 
 export async function createPatientFirestore(
@@ -137,7 +155,12 @@ export async function createPatientFirestore(
   }) as unknown as Patient
 
   if (!db) {
-    console.warn("[Firestore] Database not initialized, returning local payload")
+    return payload
+  }
+
+  // Live Firestore rules require an authenticated Firebase user (`request.auth != null`).
+  // Skip unauthenticated client/server SDK writes to avoid gRPC PERMISSION_DENIED errors.
+  if (!(await hasAuthenticatedFirestoreSession())) {
     return payload
   }
 
@@ -217,7 +240,9 @@ export function normalizeFirestorePatient(docId: string, data: Record<string, an
 
 export async function getPatientsFirestore(): Promise<Patient[]> {
   if (!db) {
-    console.warn("[Firestore] ⚠️ Database not initialized, skipping getPatientsFirestore")
+    return []
+  }
+  if (!(await hasAuthenticatedFirestoreSession())) {
     return []
   }
   try {
@@ -324,6 +349,9 @@ export async function upsertAppointmentQueueFirestore(entry: {
   status: string
 }): Promise<boolean> {
   if (!db) return false
+  if (!(await hasAuthenticatedFirestoreSession())) {
+    return false
+  }
   try {
     const ref = doc(db, APPOINTMENT_QUEUE, entry.appointment_id)
     await setDoc(ref, { ...entry, updated_at: new Date().toISOString() }, { merge: true })

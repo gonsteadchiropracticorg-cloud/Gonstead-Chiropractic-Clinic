@@ -529,7 +529,7 @@ Exported from Gonstead Chiropractic Patient Tracking System
                   <Pill className="h-3.5 w-3.5 text-[#2a9d8f]" />
                   Prescriptions: <span className="text-sm font-black text-[#2a9d8f]">{prescriptionRecords.length}</span>
                 </p>
-                <p className="text-[10px] text-gray-500 font-medium">
+                <p className="text-[10px] text-gray-500 font-medium" suppressHydrationWarning>
                   {new Date().toLocaleDateString('en-US', { 
                     weekday: 'short', 
                     month: 'short', 

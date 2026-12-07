@@ -17,6 +17,7 @@ import {
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { getGroqApiKey } from "@/lib/ai-config"
+import { getClientAuthHeaders } from "@/lib/firebase"
 
 function cleanFormatting(text: string): string {
   if (!text) return ""
@@ -212,9 +213,10 @@ export function PatientPortalAiBooking({
         payment_method: "cash",
       }
 
+      const authHeaders = await getClientAuthHeaders()
       const res = await fetch("/api/appointments", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders,
         body: JSON.stringify(payload),
       })
       const data = await res.json()

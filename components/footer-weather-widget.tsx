@@ -12,7 +12,7 @@ interface WeatherData {
 }
 
 export function FooterWeatherWidget() {
-  const [currentTime, setCurrentTime] = useState(new Date())
+  const [currentTime, setCurrentTime] = useState<Date | null>(null)
   const [weather, setWeather] = useState<WeatherData>({
     temperature: 22,
     condition: "Clear",
@@ -21,9 +21,10 @@ export function FooterWeatherWidget() {
   })
 
   useEffect(() => {
+    setCurrentTime(new Date())
     const timer = setInterval(() => {
       setCurrentTime(new Date())
-    }, 60000)
+    }, 1000)
 
     return () => clearInterval(timer)
   }, [])
@@ -93,9 +94,9 @@ export function FooterWeatherWidget() {
               <span className="text-xs font-medium text-white">DATE</span>
             </div>
             <div className="bg-white/20 rounded-md p-2 backdrop-blur-sm border border-white/30">
-              <div className="text-sm font-bold text-white">{getShortDay(currentTime)}</div>
-              <div className="text-xs text-white/90">{getShortDate(currentTime)}</div>
-              <div className="text-xs text-white/80">{currentTime.getFullYear()}</div>
+              <div className="text-sm font-bold text-white">{currentTime ? getShortDay(currentTime) : "--"}</div>
+              <div className="text-xs text-white/90">{currentTime ? getShortDate(currentTime) : "-- --"}</div>
+              <div className="text-xs text-white/80">{currentTime ? currentTime.getFullYear() : "----"}</div>
             </div>
           </div>
 
@@ -107,7 +108,7 @@ export function FooterWeatherWidget() {
             </div>
             <div className="bg-white/20 rounded-md p-2 backdrop-blur-sm border border-white/30">
               <div className="text-sm font-bold font-mono text-white">
-                {formatTime(currentTime)}
+                {currentTime ? formatTime(currentTime) : "--:--:-- --"}
               </div>
               <div className="text-xs text-white/80">Local Time</div>
             </div>

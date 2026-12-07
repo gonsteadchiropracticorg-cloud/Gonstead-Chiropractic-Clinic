@@ -51,11 +51,6 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     root.setAttribute('data-theme', theme)
   }, [theme, mounted])
 
-  // Render children with default theme until mounted to prevent chunk loading errors
-  if (!mounted) {
-    return <div className="light" data-theme="light">{children}</div>
-  }
-
   return <ThemeContext.Provider value={{ theme, setTheme, actualTheme: theme, mounted }}>{children}</ThemeContext.Provider>
 }
 

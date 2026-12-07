@@ -15,6 +15,7 @@ import { useToast } from "@/hooks/use-toast"
 import { createPatient } from "@/lib/data-service"
 import { notifyNewAppointment, showBrowserNotification, requestNotificationPermission } from "@/lib/whatsapp-notifications"
 import { AppointmentConfirmation } from "./appointment-confirmation"
+import { getClientAuthHeaders } from "@/lib/firebase"
 
 // Business logic constants
 const BUSINESS_HOURS_START = 9 // 9:00 AM
@@ -337,10 +338,11 @@ export function SmartAppointmentBooking() {
           const timeout = 15000 + (attempt * 5000) // Increase timeout on each retry: 15s, 20s, 25s
           const timeoutId = setTimeout(() => controller.abort(), timeout)
           
+          const authHeaders = await getClientAuthHeaders()
           const response = await fetch('/api/appointments', {
             method: 'POST',
             headers: { 
-              'Content-Type': 'application/json',
+              ...authHeaders,
               'X-Retry-Attempt': String(attempt + 1),
             },
             body: JSON.stringify(patientData),

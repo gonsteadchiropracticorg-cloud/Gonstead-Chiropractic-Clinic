@@ -54,5 +54,30 @@ export function getSecondaryAuth(): Auth | null {
   }
 }
 
+export async function getClientAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  }
+  if (typeof window === "undefined" || !auth) return headers
+  try {
+    if (typeof (auth as any).authStateReady === "function") {
+      await Promise.race([
+        (auth as any).authStateReady(),
+        new Promise((resolve) => setTimeout(resolve, 1000)),
+      ])
+    }
+    const user = auth.currentUser
+    if (user) {
+      const token = await user.getIdToken()
+      if (token) {
+        headers.Authorization = `Bearer ${token}`
+      }
+    }
+  } catch {
+    // Proceed without auth header if token fetch is unavailable
+  }
+  return headers
+}
+
 export { firebaseConfig, app, db, auth, storage, analytics }
 export default app

@@ -5,6 +5,7 @@ import Image from "next/image"
 import { registerPatient } from "@/lib/patient-auth"
 import { createPatientFirestore, upsertAppointmentQueueFirestore } from "@/lib/firebase-db"
 import { getGroqApiKey } from "@/lib/ai-config"
+import { getClientAuthHeaders } from "@/lib/firebase"
 import {
   Send,
   X,
@@ -332,9 +333,10 @@ export function AdvancedChatbot() {
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), 2500)
 
+        const authHeaders = await getClientAuthHeaders()
         const res = await fetch("/api/appointments", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: authHeaders,
           body: JSON.stringify(payload),
           signal: controller.signal,
         })
