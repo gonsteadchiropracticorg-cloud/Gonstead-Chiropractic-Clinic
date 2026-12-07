@@ -4,7 +4,6 @@ import React, { useState, useRef, useEffect, useCallback } from "react"
 import Image from "next/image"
 import { registerPatient } from "@/lib/patient-auth"
 import { createPatientFirestore, upsertAppointmentQueueFirestore } from "@/lib/firebase-db"
-import { getGroqApiKey } from "@/lib/ai-config"
 import { getClientAuthHeaders } from "@/lib/firebase"
 import {
   Send,
@@ -530,29 +529,25 @@ STRICT FORMATTING RULE:
 - Write in clear plain text only.
 - Place ACTION_JSON on the very last line if a system navigation or pipeline step was triggered.`
 
-    const groqKey = getGroqApiKey()
-
     const historyPayload = messages.slice(-5).map((m) => ({
       role: m.sender === "user" ? "user" : "assistant",
       content: m.text,
     }))
 
     try {
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      const res = await fetch("/api/groq/", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${groqKey}`,
         },
         body: JSON.stringify({
-          model: "openai/gpt-oss-20b",
           messages: [
             { role: "system", content: systemPrompt },
             ...historyPayload,
             { role: "user", content: textToSend },
           ],
           temperature: 0.2,
-          max_tokens: 600,
+          max_tokens: 1200,
         }),
       })
 

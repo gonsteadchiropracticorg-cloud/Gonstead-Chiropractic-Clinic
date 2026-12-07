@@ -16,7 +16,6 @@ import {
   MessageSquare,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { getGroqApiKey } from "@/lib/ai-config"
 import { getClientAuthHeaders } from "@/lib/firebase"
 
 function cleanFormatting(text: string): string {
@@ -258,7 +257,6 @@ export function PatientPortalAiBooking({
     setIsTyping(true)
 
     const todayStr = new Date().toISOString().split("T")[0]
-    const groqKey = getGroqApiKey()
 
     const systemPrompt = `You are the Patient Portal AI Assistant for Dr. Bashir Khan's Gonstead Chiropractic Clinic.
 Logged in Patient Name: ${patientName || "Valued Patient"}
@@ -301,21 +299,19 @@ ACTION_JSON:{"action":"book","name":"${patientName || "Patient"}","phone":"${pat
     }))
 
     try {
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      const res = await fetch("/api/groq/", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${groqKey}`,
         },
         body: JSON.stringify({
-          model: "openai/gpt-oss-20b",
           messages: [
             { role: "system", content: systemPrompt },
             ...historyPayload,
             { role: "user", content: textToSend },
           ],
           temperature: 0.5,
-          max_tokens: 450,
+          max_tokens: 1200,
         }),
       })
 

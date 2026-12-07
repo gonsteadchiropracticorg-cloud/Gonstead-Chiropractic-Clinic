@@ -237,13 +237,11 @@ Security Rules:
 
     // Try Groq AI first, fall back to local knowledge base
     // Key resolved from: GROQ_API_KEY env → NEXT_PUBLIC_GROQ_API_KEY env → lib/ai-config.ts fallback
-    const { getGroqApiKey } = await import('@/lib/ai-config')
-    const GROQ_KEY = process.env.GROQ_API_KEY?.trim() ||
-                     process.env.NEXT_PUBLIC_GROQ_API_KEY?.trim() ||
-                     getGroqApiKey()
-    const GROQ_MODEL = process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-20b'
+    const { getGroqApiKey, DEFAULT_GROQ_MODEL } = await import('@/lib/ai-config')
+    const GROQ_KEY = getGroqApiKey()
+    const GROQ_MODEL = DEFAULT_GROQ_MODEL
 
-    try {
+    if (GROQ_KEY) try {
       const groqMessages = [
         { role: 'system', content: systemPrompt },
         ...lastMessages,
@@ -259,10 +257,10 @@ Security Rules:
         body: JSON.stringify({
           model: GROQ_MODEL,
           messages: groqMessages,
-          max_tokens: 512,
+          max_tokens: 1200,
           temperature: 0.6,
         }),
-        signal: AbortSignal.timeout(12000), // 12s timeout
+        signal: AbortSignal.timeout(15000),
       })
 
       if (groqRes.ok) {

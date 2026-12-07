@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation"
 import { motion, AnimatePresence } from "framer-motion"
 import { registerPatient } from "@/lib/patient-auth"
 import { createPatientFirestore, upsertAppointmentQueueFirestore } from "@/lib/firebase-db"
-import { getGroqApiKey } from "@/lib/ai-config"
 import { getClientAuthHeaders } from "@/lib/firebase"
 import {
   Mic,
@@ -961,7 +960,6 @@ export function SystemAutomationCopilot() {
     setIsProcessing(true)
     setStatusMessage("Synthesizing neural execution plan...")
 
-    const groqKey = getGroqApiKey()
     const today = new Date()
     const todayStr = today.toISOString().split("T")[0]
     const tomorrow = new Date(today)
@@ -1005,32 +1003,32 @@ Respond ONLY with valid JSON with format:
     try {
       let parsed: PipelineExecution | null = null
 
-      if (groqKey) {
-        try {
-          const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${groqKey}`,
-            },
-            body: JSON.stringify({
-              model: "openai/gpt-oss-20b",
-              messages: [
-                { role: "system", content: prompt },
-                { role: "user", content: text },
-              ],
-              temperature: 0.1,
-              response_format: { type: "json_object" },
-            }),
-          })
+      try {
+        const res = await fetch("/api/groq/", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            messages: [
+              { role: "system", content: prompt },
+              { role: "user", content: text },
+            ],
+            temperature: 0.1,
+            max_tokens: 1200,
+            response_format: { type: "json_object" },
+          }),
+        })
 
-          if (res.ok) {
-            const data = await res.json()
-            parsed = JSON.parse(data.choices[0].message.content)
+        if (res.ok) {
+          const data = await res.json()
+          const content = data?.choices?.[0]?.message?.content
+          if (content) {
+            parsed = JSON.parse(content)
           }
-        } catch (apiErr) {
-          console.warn("Groq automation planning failed, using intelligent local planner fallback", apiErr)
         }
+      } catch (apiErr) {
+        console.warn("Groq automation planning failed, using intelligent local planner fallback", apiErr)
       }
 
       // If Groq was not available or failed, use our smart local fallback planner

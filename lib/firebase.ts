@@ -4,15 +4,30 @@ import { getAuth, Auth } from "firebase/auth"
 import { getStorage, FirebaseStorage } from "firebase/storage"
 import { getAnalytics, isSupported, Analytics } from "firebase/analytics"
 
+function resolveFirebasePublicValue(envValue: string | undefined, fallback: string): string {
+  const trimmed = envValue?.trim()
+  if (
+    !trimmed ||
+    trimmed.startsWith("NEXT_PUBLIC_") ||
+    trimmed.startsWith("your_") ||
+    trimmed.includes("placeholder") ||
+    trimmed.endsWith("_local") ||
+    trimmed.endsWith("dot_local")
+  ) {
+    return fallback
+  }
+  return trimmed
+}
+
 const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "AIzaSyCGw0Fvo-QO9PCvtXOiOSGFMJI4dDJK32I",
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || "gonstead-chiropractic-clinic.firebaseapp.com",
-  databaseURL: process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL || "https://gonstead-chiropractic-clinic-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "gonstead-chiropractic-clinic",
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || "gonstead-chiropractic-clinic.firebasestorage.app",
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || "473167186593",
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || "1:473167186593:web:69026d84215afa8fa83ee0",
-  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID || "G-DE9FB4M1EK",
+  apiKey: resolveFirebasePublicValue(process.env.NEXT_PUBLIC_FIREBASE_API_KEY, "AIzaSyCGw0Fvo-QO9PCvtXOiOSGFMJI4dDJK32I"),
+  authDomain: resolveFirebasePublicValue(process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN, "gonstead-chiropractic-clinic.firebaseapp.com"),
+  databaseURL: resolveFirebasePublicValue(process.env.NEXT_PUBLIC_FIREBASE_DATABASE_URL, "https://gonstead-chiropractic-clinic-default-rtdb.asia-southeast1.firebasedatabase.app"),
+  projectId: resolveFirebasePublicValue(process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID, "gonstead-chiropractic-clinic"),
+  storageBucket: resolveFirebasePublicValue(process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET, "gonstead-chiropractic-clinic.firebasestorage.app"),
+  messagingSenderId: resolveFirebasePublicValue(process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID, "473167186593"),
+  appId: resolveFirebasePublicValue(process.env.NEXT_PUBLIC_FIREBASE_APP_ID, "1:473167186593:web:69026d84215afa8fa83ee0"),
+  measurementId: resolveFirebasePublicValue(process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID, "G-DE9FB4M1EK"),
 }
 
 let app: FirebaseApp | null = null
