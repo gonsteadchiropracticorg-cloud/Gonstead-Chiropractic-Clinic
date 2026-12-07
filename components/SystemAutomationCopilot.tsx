@@ -481,21 +481,54 @@ export function SystemAutomationCopilot() {
     const foundInMain = searchInDoc(document)
     if (foundInMain) return foundInMain
 
-    // Next check inside any iframe (e.g. /educational-guide.html inside /education)
-    try {
-      const iframes = Array.from(document.querySelectorAll("iframe"))
-      for (const iframe of iframes) {
+    // Next check inside any same-origin iframe (e.g. /educational-guide.html inside /education)
+    const iframes = Array.from(document.querySelectorAll("iframe"))
+    for (const iframe of iframes) {
+      try {
         const iframeDoc = iframe.contentDocument || iframe.contentWindow?.document
         if (iframeDoc) {
           const found = searchInDoc(iframeDoc)
           if (found) return found
         }
+      } catch {
+        // Cross-origin iframe (e.g. embedded map/video) — skip safely
       }
-    } catch (e) {
-      // Cross-origin fallback protection
     }
 
     return null
+  }
+
+  const getSafeScrollWindow = (): Window => {
+    try {
+      const iframes = Array.from(document.querySelectorAll("iframe"))
+      for (const iframe of iframes) {
+        try {
+          const iframeWin = iframe.contentWindow
+          const iframeDoc = iframe.contentDocument || iframeWin?.document
+          if (
+            iframeWin &&
+            iframeDoc &&
+            iframeWin.location.origin === window.location.origin &&
+            iframe.clientHeight >= window.innerHeight * 0.6
+          ) {
+            return iframeWin
+          }
+        } catch {
+          // Cross-origin iframe — skip safely
+        }
+      }
+    } catch {
+      // Fallback to top-level window
+    }
+    return window
+  }
+
+  const safeScrollBy = (targetWin: Window, top: number) => {
+    try {
+      targetWin.scrollBy({ top, behavior: "smooth" })
+    } catch {
+      window.scrollBy({ top, behavior: "smooth" })
+    }
   }
 
   // Step runner
@@ -530,19 +563,24 @@ export function SystemAutomationCopilot() {
         }
       } else if (step.type === "scroll") {
         const t = (step.target || "down").toLowerCase()
-        const iframe = document.querySelector("iframe")
-        const targetWin = iframe?.contentWindow || window
+        const targetWin = getSafeScrollWindow()
+        let viewportHeight = window.innerHeight
+        try {
+          viewportHeight = targetWin.innerHeight || window.innerHeight
+        } catch {
+          viewportHeight = window.innerHeight
+        }
 
         if (t === "bottom" || t === "down") {
-          targetWin.scrollBy({ top: (targetWin.innerHeight || window.innerHeight) * 0.85, behavior: "smooth" })
+          safeScrollBy(targetWin, viewportHeight * 0.85)
         } else if (t === "top" || t === "up") {
-          targetWin.scrollBy({ top: -(targetWin.innerHeight || window.innerHeight) * 0.85, behavior: "smooth" })
+          safeScrollBy(targetWin, -viewportHeight * 0.85)
         } else {
           const el = findTargetElement(step.target || "")
           if (el) {
             el.scrollIntoView({ behavior: "smooth", block: "center" })
           } else {
-            targetWin.scrollBy({ top: 400, behavior: "smooth" })
+            safeScrollBy(targetWin, 400)
           }
         }
         await new Promise((r) => setTimeout(r, 1200))
