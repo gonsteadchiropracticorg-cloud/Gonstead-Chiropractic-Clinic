@@ -230,21 +230,33 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Validate appointment time
-    const validation = validateAppointmentTime(appointmentData.appointment_date)
+    // Validate appointment time (with optional auto-resolution for Automation Copilot)
+    let resolvedDateTime = appointmentData.appointment_date
+    let slotAdjusted = false
+    let adjustedNote: string | undefined
+
+    const validation = validateAppointmentTime(resolvedDateTime)
     if (!validation.valid) {
-      return NextResponse.json(
-        { 
-          success: false, 
-          error: validation.error,
-          alternatives: validation.alternatives || [],
-          suggestedMessage: validation.alternatives?.length ? 
-            "Here are some available appointment times close to your preferred choice:" : 
-            "Please select a different date and time."
-        },
-        { status: 400, headers: corsHeaders }
-      )
+      if (appointmentData.autoResolveSlot && validation.alternatives && validation.alternatives.length > 0) {
+        const alt = validation.alternatives[0]
+        resolvedDateTime = alt.datetime
+        slotAdjusted = true
+        adjustedNote = `Requested slot was unavailable; booked nearest open slot (${alt.time}).`
+      } else {
+        return NextResponse.json(
+          { 
+            success: false, 
+            error: validation.error,
+            alternatives: validation.alternatives || [],
+            suggestedMessage: validation.alternatives?.length ? 
+              "Here are some available appointment times close to your preferred choice:" : 
+              "Please select a different date and time."
+          },
+          { status: 400, headers: corsHeaders }
+        )
+      }
     }
+    appointmentData.appointment_date = resolvedDateTime
 
     const idToken = extractBearerToken(request.headers.get("authorization"))
     const appointmentId = `apt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
@@ -327,6 +339,8 @@ export async function POST(request: NextRequest) {
       success: true,
       id: appointmentId,
       persistedToFirestore,
+      slotAdjusted,
+      adjustedNote,
       message: "Appointment booked successfully with smart scheduling validation",
       appointmentDetails: {
         id: appointmentId,
